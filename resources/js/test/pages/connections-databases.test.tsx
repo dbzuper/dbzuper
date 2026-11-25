@@ -288,7 +288,7 @@ describe('database actions', () => {
     });
 
     it('shows interrupted renames and dismisses them', async () => {
-        api.list.mockResolvedValue({
+        api.list.mockResolvedValueOnce({
             databases: [entry('blog')],
             last_database: null,
             server_version: '8.4.0',
@@ -301,14 +301,29 @@ describe('database actions', () => {
                     step: 3,
                     error: null,
                     definitions_sql: 'CREATE VIEW v AS SELECT 1;',
+                    definitions_database: 'shop',
+                    contents: [
+                        {
+                            name: 'shop',
+                            exists: true,
+                            objects: { tables: ['orders'] },
+                        },
+                        { name: 'shop_v2', exists: false, objects: {} },
+                    ],
                 },
             ],
         });
         api.dismissRename.mockResolvedValue(undefined);
         render(<Databases connection={connection} />);
         expect(await screen.findByText(/shop → shop_v2/)).toBeInTheDocument();
+        expect(screen.getByText(/Completed steps 1–3/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
         await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
         expect(api.dismissRename).toHaveBeenCalledWith(5, 9);
+        await waitFor(() =>
+            expect(
+                screen.queryByText(/shop → shop_v2/),
+            ).not.toBeInTheDocument(),
+        );
     });
 });

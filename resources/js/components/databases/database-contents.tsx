@@ -14,8 +14,9 @@ const KINDS: [string, string][] = [
 export function DatabaseContentsList({
     contents,
 }: {
-    contents: DatabaseContents[] | null;
+    contents: DatabaseContents[] | null | undefined;
 }) {
+    if (contents === undefined) return null;
     if (contents === null)
         return (
             <p className="text-xs text-muted-foreground">
