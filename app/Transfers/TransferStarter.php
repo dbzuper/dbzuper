@@ -34,6 +34,8 @@ class TransferStarter
         $active = array_values(array_filter(TransferStatus::cases(), fn (TransferStatus $s) => $s->isActive()));
 
         return DB::transaction(function () use ($connection, $user, $direction, $method, $options, $fileName, $bytesTotal, $initial, $active) {
+            // The connection row first, as DatabaseActions does, so a transfer and a rename of one server serialize.
+            SavedConnection::query()->whereKey($connection->getKey())->lockForUpdate()->first();
             if (DatabaseRename::activeFor($connection, $connection->storageDatabase()) !== null) {
                 throw new TransferConflict('A rename of this database is running');
             }

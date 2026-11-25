@@ -217,6 +217,8 @@ class DatabaseActions
     public function drop(SavedConnection $server, User $user, string $name): void
     {
         $this->assertExisting($this->drivers->for($server->driver), $name);
+        // Only checks: a rename or backup starting between this and the DROP isn't excluded (a residual window,
+        // accepted because DROP is one statement and a rename re-checks the database when it plans).
         $this->lock($server, [$name], fn () => null);
 
         $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($server, $name) {
@@ -240,6 +242,7 @@ class DatabaseActions
     public function changeCollation(SavedConnection $server, User $user, string $name, string $charset, string $collation): void
     {
         $this->assertExisting($this->drivers->for($server->driver), $name);
+        // Only checks, like drop: the residual window before the ALTER is accepted.
         $this->lock($server, [$name], fn () => null);
 
         $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($server, $name, $charset, $collation) {
@@ -376,7 +379,7 @@ class DatabaseActions
 
     /**
      * Refuses while a rename or an active backup or restore holds any of $databases, then runs $then in the same
-     * transaction. The transfers are read with lockForUpdate, as TransferStarter does, so the two can't both start.
+     * transaction. The connection row is locked first, as TransferStarter does, so the two can't both start.
      *
      * @template T
      *
@@ -391,6 +394,9 @@ class DatabaseActions
         TransferStorage::prune();
 
         return DB::transaction(function () use ($server, $databases, $then) {
+            // The connection row first, as TransferStarter does: renames and transfers of one server queue here, so
+            // two can't both see the other's absence (a row lock on missing transfer rows guards nothing).
+            SavedConnection::query()->whereKey($server->getKey())->lockForUpdate()->first();
             $message = $this->busy($server, $databases, lock: true)[0] ?? null;
             if ($message !== null) {
                 throw new DatabaseActionConflict($message);
