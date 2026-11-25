@@ -82,3 +82,16 @@ it('forgets snapshots, layout and pins but keeps history and transfers', functio
     expect($this->server->fresh()->last_database)->toBeNull();
     expect($this->other->fresh()->last_database)->toBe('shop');
 });
+
+it('compares last_database exactly', function () {
+    (new DatabaseDataMover)->move($this->server, 'Shop', 'X');
+    expect($this->server->fresh()->last_database)->toBe('shop');
+    (new DatabaseDataMover)->forget($this->server, 'SHOP');
+    expect($this->server->fresh()->last_database)->toBe('shop');
+});
+
+it('does nothing when the name is unchanged', function () {
+    ($this->seed)($this->server, 'shop');
+    (new DatabaseDataMover)->move($this->server, 'shop', 'shop');
+    expect(($this->counts)($this->server->id, 'shop'))->each->toBe(1);
+});
