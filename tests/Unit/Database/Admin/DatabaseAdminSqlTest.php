@@ -1,5 +1,6 @@
 <?php
 
+use App\Database\Admin\MySqlDatabaseAdmin;
 use App\Database\Drivers\MariaDbDriver;
 use App\Database\Drivers\MySqlDriver;
 use App\Database\Drivers\PostgresDriver;
@@ -17,7 +18,7 @@ it('builds MySQL create, drop and collation SQL', function () {
 });
 
 it('shares the MySQL admin with MariaDB and has none for SQLite', function () {
-    expect((new MariaDbDriver)->databaseAdmin())->not->toBeNull()
+    expect((new MariaDbDriver)->databaseAdmin())->toBeInstanceOf(MySqlDatabaseAdmin::class)
         ->and(new SqliteDriver(new SqlitePathPolicy([]))->databaseAdmin())->toBeNull();
 });
 
@@ -38,6 +39,6 @@ it('rejects unsafe charset and collation names', function (string $charset, stri
     ['utf8mb4', 'a b'],
 ])->throws(InvalidArgumentException::class);
 
-it('rejects unsafe PostgreSQL encoding names', function () {
-    (new PostgresDriver)->databaseAdmin()->createSql('x', "UTF8' --", null);
-})->throws(InvalidArgumentException::class);
+it('rejects PostgreSQL create options', function (?string $charset, ?string $collation) {
+    (new PostgresDriver)->databaseAdmin()->createSql('x', $charset, $collation);
+})->with([['UTF8', null], [null, 'C'], ['UTF8', 'C']])->throws(InvalidArgumentException::class);

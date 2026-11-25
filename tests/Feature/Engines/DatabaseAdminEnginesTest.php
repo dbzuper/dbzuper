@@ -9,10 +9,10 @@ use Tests\Support\Engines;
 
 const ADMIN_DB = 'dbzuper_test_admin';
 
-function adminDropDatabase(string $engine): void
+function adminDropDatabase(string $engine, string $name = ADMIN_DB): void
 {
     $driver = app(DriverRegistry::class)->for(DriverName::from($engine));
-    Engines::serverPdo($engine)->exec('drop database if exists '.$driver->quoteIdentifier(ADMIN_DB).($engine === 'pgsql' ? ' with (force)' : ''));
+    Engines::serverPdo($engine)->exec('drop database if exists '.$driver->quoteIdentifier($name).($engine === 'pgsql' ? ' with (force)' : ''));
 }
 
 /** Runs $fn with the admin and a server-level connection (PostgreSQL: the postgres maintenance database). */
@@ -107,5 +107,22 @@ it('counts other sessions using a database', function (string $engine) {
         });
     } finally {
         adminDropDatabase($engine);
+    }
+})->with(['mysql', 'mariadb', 'pgsql']);
+
+it('creates and drops a database whose name needs quoting and has non-ASCII', function (string $engine) {
+    Engines::skipUnlessAvailable($engine);
+    $name = 'dbzuper_test_admin café-1';
+    adminDropDatabase($engine, $name);
+    try {
+        onAdmin($engine, function (DatabaseAdmin $admin, Connection $db) use ($engine, $name) {
+            adminRun($engine, $admin->createSql($name, null, null));
+            expect($admin->databaseDefaults($db, $name))->toHaveKeys(['charset', 'collation']);
+
+            adminRun($engine, $admin->dropSql($name));
+            expect($admin->databaseDefaults($db, $name))->toBeNull();
+        });
+    } finally {
+        adminDropDatabase($engine, $name);
     }
 })->with(['mysql', 'mariadb', 'pgsql']);

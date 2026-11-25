@@ -13,15 +13,11 @@ class PostgresDatabaseAdmin implements DatabaseAdmin
 
     public function createSql(string $name, ?string $charset, ?string $collation): array
     {
-        $sql = 'CREATE DATABASE '.$this->driver->quoteIdentifier($name);
-        if ($charset !== null) {
-            $sql .= " ENCODING '".self::word($charset)."'";
-        }
-        if ($collation !== null) {
-            $sql .= " LC_COLLATE '".self::word($collation)."'";
+        if ($charset !== null || $collation !== null) {
+            throw new InvalidArgumentException('PostgreSQL databases are created with the server defaults; encoding and collation are not supported.');
         }
 
-        return [$sql];
+        return ['CREATE DATABASE '.$this->driver->quoteIdentifier($name)];
     }
 
     public function dropSql(string $name): array
@@ -59,14 +55,5 @@ class PostgresDatabaseAdmin implements DatabaseAdmin
     public function otherSessions(Connection $db, string $name): int
     {
         return (int) $db->selectOne('SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname = ? AND pid <> pg_backend_pid()', [$name])->n;
-    }
-
-    private static function word(string $value): string
-    {
-        if (! preg_match('/^[A-Za-z0-9_]+$/', $value)) {
-            throw new InvalidArgumentException("Invalid encoding or collation name: {$value}");
-        }
-
-        return $value;
     }
 }
