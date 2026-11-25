@@ -285,6 +285,30 @@ it('undoes a stale plan that would leave a new table behind in the old database'
     runBehaves($pdo, MySqlRename::OLD);
 })->with(['mysql', 'mariadb']);
 
+it('does not drop the new database in the undo once something else is in it', function (string $engine) {
+    MySqlRename::start($engine);
+    MySqlRename::fixture($engine);
+    $pdo = Engines::serverPdo($engine);
+    $before = runSnapshot($pdo, MySqlRename::OLD);
+    $record = runRecord(MySqlRename::OLD, MySqlRename::NEW);
+
+    // After "Create database new", someone else puts a table there, and the next step fails.
+    $failure = runRename($engine, $record, fn (RenamePlan $plan) => runInsertAfter($plan, 2, new RenameStep(
+        'Injected failure', [], [], function (Connection $db) {
+            $db->statement('create table '.MySqlRename::q(MySqlRename::NEW).'.outsider (id int)');
+            throw new RuntimeException('injected');
+        },
+    )));
+
+    expect($failure)->not->toBeNull()
+        ->and($failure->undone)->toBeFalse()
+        ->and($failure->undoFailedStep)->toBe(2)
+        ->and($failure->undoFailure)->toBe(MySqlRename::NEW.' still holds objects, so it was not dropped: table outsider')
+        ->and($record->fresh()->status)->toBe(DatabaseRenameStatus::UndoFailed)
+        ->and(runRows($pdo, 'select count(*) as n from '.MySqlRename::q(MySqlRename::NEW).'.outsider'))->toBe([['n' => 0]])
+        ->and(runSnapshot($pdo, MySqlRename::OLD))->toBe($before);
+})->with(['mysql', 'mariadb']);
+
 it('restores the old database exactly when the rename fails after any step', function (string $engine) {
     MySqlRename::start($engine);
     MySqlRename::fixture($engine);

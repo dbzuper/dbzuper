@@ -2,6 +2,7 @@
 
 namespace App\Database\Admin;
 
+use Closure;
 use Illuminate\Database\Connection;
 use RuntimeException;
 use Throwable;
@@ -156,7 +157,13 @@ final class MySqlRenamePlanner
 
         $steps = [
             new RenameStep('Set a 10-second lock wait timeout', [MySqlDatabaseAdmin::LOCK_WAIT]),
-            new RenameStep("Create database {$new}", $this->admin->createSql($new, $defaults['charset'], $defaults['collation']), [$this->admin->dropStatement($new)]),
+            // The undo drops the new database only while it is empty: anything in it then was put there by someone else.
+            new RenameStep(
+                "Create database {$new}",
+                $this->admin->createSql($new, $defaults['charset'], $defaults['collation']),
+                [$this->admin->dropStatement($new)],
+                undoCheck: $this->mustBeEmpty($new),
+            ),
         ];
 
         // Dependents first, so each undo recreates a view after the views it reads.
@@ -181,17 +188,23 @@ final class MySqlRenamePlanner
             $steps[] = new RenameStep($label('Drop', $item, $old), [$drop($item, $old)], $create($item, $old));
         }
 
-        $steps[] = new RenameStep("Drop database {$old}", [$this->admin->dropStatement($old)], [], function (Connection $db) use ($old) {
-            $left = array_merge(...array_map(
-                fn (array $kind) => array_map(fn (string $name) => "{$kind[0]} {$name}", $kind[1]),
-                $this->leftovers($db, $old),
-            ));
-            if ($left !== []) {
-                throw new RuntimeException("{$old} still holds objects, so it was not dropped: ".implode(', ', $left));
-            }
-        });
+        $steps[] = new RenameStep("Drop database {$old}", [$this->admin->dropStatement($old)], [], $this->mustBeEmpty($old));
 
         return $steps;
+    }
+
+    /** @return Closure(Connection): void a check that throws while $database still holds objects */
+    private function mustBeEmpty(string $database): Closure
+    {
+        return function (Connection $db) use ($database) {
+            $left = array_merge(...array_map(
+                fn (array $kind) => array_map(fn (string $name) => "{$kind[0]} {$name}", $kind[1]),
+                $this->leftovers($db, $database),
+            ));
+            if ($left !== []) {
+                throw new RuntimeException("{$database} still holds objects, so it was not dropped: ".implode(', ', $left));
+            }
+        };
     }
 
     /**
