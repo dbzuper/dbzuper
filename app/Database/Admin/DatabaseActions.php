@@ -50,6 +50,7 @@ class DatabaseActions
         private readonly RenameRunner $runner,
         private readonly DatabaseDataMover $mover,
         private readonly AdminGuard $guard,
+        private readonly AdminStatements $statements,
     ) {}
 
     /** Why $name can't be a new database's name (without asking the server), or null. */
@@ -404,21 +405,7 @@ class DatabaseActions
      */
     private function execute(Connection $db, SavedConnection $scoped, string $summary, array $sql): void
     {
-        $started = hrtime(true);
-        $ran = [];
-        try {
-            foreach ($sql as $statement) {
-                $ran[] = $statement;
-                $db->statement($statement);
-            }
-        } catch (Throwable $e) {
-            $error = $this->errors->map($e);
-            $this->history->recordAdmin($scoped, $summary, $ran, $error->message, self::since($started));
-
-            throw new DatabaseOperationFailed($error);
-        }
-
-        $this->history->recordAdmin($scoped, $summary, $sql, null, self::since($started));
+        $this->statements->run($db, $scoped, $summary, $sql);
     }
 
     /** @return list<string> */

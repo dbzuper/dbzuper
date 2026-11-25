@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\PinController;
 use App\Http\Controllers\Api\QueryController;
 use App\Http\Controllers\Api\RecordController;
 use App\Http\Controllers\Api\SchemaController;
+use App\Http\Controllers\Api\TableAdminController;
 use App\Http\Controllers\Api\TableChangesController;
 use App\Http\Controllers\Api\TableController;
 use App\Http\Controllers\Api\TableCountController;
@@ -66,6 +67,14 @@ Route::middleware('auth')->group(function () {
         Route::post('tables/{table}/rows', TableRowsController::class)->where('table', '.+')->name('tables.rows');
         Route::post('tables/{table}/count', TableCountController::class)->where('table', '.+')->name('tables.count');
         Route::post('tables/{table}/changes', TableChangesController::class)->where('table', '.+')->name('tables.changes');
+        // Table actions: the table travels in the body (names are any characters); the options route takes it in the path.
+        Route::get('tables/{table}/admin', [TableAdminController::class, 'options'])->where('table', '.+')->name('table-actions.options');
+        Route::post('table-actions/preview', [TableAdminController::class, 'preview'])->name('table-actions.preview');
+        Route::post('table-actions/rename', [TableAdminController::class, 'rename'])->name('table-actions.rename');
+        Route::post('table-actions/duplicate', [TableAdminController::class, 'duplicate'])->name('table-actions.duplicate');
+        Route::post('table-actions/empty', [TableAdminController::class, 'empty'])->name('table-actions.empty');
+        Route::post('table-actions/drop', [TableAdminController::class, 'drop'])->name('table-actions.drop');
+        Route::post('table-actions/properties', [TableAdminController::class, 'properties'])->name('table-actions.properties');
         Route::get('transfers/capabilities', [TransferController::class, 'capabilities'])->name('transfers.capabilities');
         // POST takes the chosen tables as JSON: a long list doesn't fit a query string (414, max_input_vars).
         Route::post('transfers/capabilities', [TransferController::class, 'capabilities'])->name('transfers.capabilities.post');
