@@ -4,6 +4,7 @@ namespace App\Database\Drivers;
 
 use App\Database\Admin\DatabaseAdmin;
 use App\Database\Admin\MySqlDatabaseAdmin;
+use App\Database\Admin\MySqlTableAdmin;
 use App\Database\Admin\TableAdmin;
 use App\Database\CellValue;
 use App\Database\ColumnKind;
@@ -205,7 +206,7 @@ class MySqlDriver implements Driver
 
     public function tableAdmin(): ?TableAdmin
     {
-        return null;
+        return new MySqlTableAdmin($this);
     }
 
     public function quoteIdentifier(string $name): string
