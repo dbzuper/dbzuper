@@ -1,0 +1,38 @@
+<?php
+
+namespace App\Database\Admin;
+
+use Illuminate\Database\Connection;
+
+/** Engine-specific SQL and catalog reads for creating, dropping and altering whole databases. */
+interface DatabaseAdmin
+{
+    /**
+     * @return list<string> statements that create the database; a null charset or collation leaves the server default
+     */
+    public function createSql(string $name, ?string $charset, ?string $collation): array;
+
+    /** @return list<string> */
+    public function dropSql(string $name): array;
+
+    /**
+     * @return list<string>
+     *
+     * @throws \LogicException when the engine cannot change a database's collation in place
+     */
+    public function collationSql(string $name, string $charset, string $collation): array;
+
+    public function supportsCollation(): bool;
+
+    /** @return list<CharsetInfo> empty when the engine has no per-database charset choice */
+    public function charsets(Connection $db): array;
+
+    /** @return array{charset: string, collation: string}|null null when the engine has no server-wide default */
+    public function serverDefaults(Connection $db): ?array;
+
+    /** @return array{charset: string, collation: string}|null null when the database does not exist */
+    public function databaseDefaults(Connection $db, string $name): ?array;
+
+    /** Sessions other than the caller's that currently use the database. */
+    public function otherSessions(Connection $db, string $name): int;
+}

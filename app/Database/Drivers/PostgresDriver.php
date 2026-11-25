@@ -2,6 +2,8 @@
 
 namespace App\Database\Drivers;
 
+use App\Database\Admin\DatabaseAdmin;
+use App\Database\Admin\PostgresDatabaseAdmin;
 use App\Database\CellValue;
 use App\Database\ColumnKind;
 use App\Database\Contracts\Driver;
@@ -258,6 +260,11 @@ class PostgresDriver implements Driver
     public function ddl(Connection $db, string $table, string $kind): ?string
     {
         return null; // PostgreSQL has no native SHOW CREATE; the UI generates an approximation.
+    }
+
+    public function databaseAdmin(): ?DatabaseAdmin
+    {
+        return new PostgresDatabaseAdmin($this);
     }
 
     public function quoteIdentifier(string $name): string
