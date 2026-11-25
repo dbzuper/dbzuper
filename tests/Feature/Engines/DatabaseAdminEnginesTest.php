@@ -126,3 +126,75 @@ it('creates and drops a database whose name needs quoting and has non-ASCII', fu
         adminDropDatabase($engine, $name);
     }
 })->with(['mysql', 'mariadb', 'pgsql']);
+
+it('renames a PostgreSQL database', function () {
+    Engines::skipUnlessAvailable('pgsql');
+    $old = 'dbzuper_test_admin-a';
+    $new = 'dbzuper_test_admin b';
+    adminDropDatabase('pgsql', $old);
+    adminDropDatabase('pgsql', $new);
+    try {
+        onAdmin('pgsql', function (DatabaseAdmin $admin, Connection $db) use ($old, $new) {
+            adminRun('pgsql', $admin->createSql($old, null, null));
+            $plan = $admin->planRename($db, $old, $new);
+
+            expect($plan->blockers)->toBe([])
+                ->and($plan->sql())->toBe(['ALTER DATABASE "dbzuper_test_admin-a" RENAME TO "dbzuper_test_admin b"']);
+
+            foreach ($plan->steps as $step) {
+                adminRun('pgsql', $step->sql);
+            }
+            expect($admin->databaseDefaults($db, $old))->toBeNull()
+                ->and($admin->databaseDefaults($db, $new))->not->toBeNull();
+
+            foreach ($plan->steps as $step) {
+                adminRun('pgsql', $step->undo);
+            }
+            expect($admin->databaseDefaults($db, $old))->not->toBeNull();
+        });
+    } finally {
+        adminDropDatabase('pgsql', $old);
+        adminDropDatabase('pgsql', $new);
+    }
+});
+
+it('blocks a PostgreSQL rename while another session is connected', function () {
+    Engines::skipUnlessAvailable('pgsql');
+    $old = 'dbzuper_test_admin-a';
+    adminDropDatabase('pgsql', $old);
+    try {
+        onAdmin('pgsql', function (DatabaseAdmin $admin, Connection $db) use ($old) {
+            adminRun('pgsql', $admin->createSql($old, null, null));
+            $p = Engines::params('pgsql');
+            $other = new PDO("pgsql:host={$p['host']};port={$p['port']};dbname=".$old, $p['username'], $p['password']);
+            $other->query('select 1');
+
+            $blockers = $admin->planRename($db, $old, 'dbzuper_test_admin b')->blockers;
+            expect($blockers)->toHaveCount(1)
+                ->and($blockers[0])->toContain('1 other session');
+            unset($other);
+        });
+    } finally {
+        adminDropDatabase('pgsql', $old);
+    }
+});
+
+it('blocks a PostgreSQL rename onto an existing database', function () {
+    Engines::skipUnlessAvailable('pgsql');
+    $old = 'dbzuper_test_admin-a';
+    $new = 'dbzuper_test_admin b';
+    adminDropDatabase('pgsql', $old);
+    adminDropDatabase('pgsql', $new);
+    try {
+        onAdmin('pgsql', function (DatabaseAdmin $admin, Connection $db) use ($old, $new) {
+            adminRun('pgsql', array_merge($admin->createSql($old, null, null), $admin->createSql($new, null, null)));
+
+            $blockers = $admin->planRename($db, $old, $new)->blockers;
+            expect($blockers)->toHaveCount(1)
+                ->and($blockers[0])->toContain('already exists');
+        });
+    } finally {
+        adminDropDatabase('pgsql', $old);
+        adminDropDatabase('pgsql', $new);
+    }
+});

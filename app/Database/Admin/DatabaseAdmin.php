@@ -35,4 +35,7 @@ interface DatabaseAdmin
 
     /** Sessions other than the caller's that currently use the database. */
     public function otherSessions(Connection $db, string $name): int;
+
+    /** What renaming the database would involve; $db is a connection that is not using $old. */
+    public function planRename(Connection $db, string $old, string $new): RenamePlan;
 }

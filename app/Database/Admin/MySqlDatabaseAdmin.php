@@ -5,6 +5,7 @@ namespace App\Database\Admin;
 use App\Database\Contracts\Driver;
 use Illuminate\Database\Connection;
 use InvalidArgumentException;
+use LogicException;
 
 class MySqlDatabaseAdmin implements DatabaseAdmin
 {
@@ -72,6 +73,11 @@ class MySqlDatabaseAdmin implements DatabaseAdmin
     public function otherSessions(Connection $db, string $name): int
     {
         return (int) $db->selectOne('SELECT COUNT(*) AS n FROM information_schema.PROCESSLIST WHERE DB = ? AND ID <> CONNECTION_ID()', [$name])->n;
+    }
+
+    public function planRename(Connection $db, string $old, string $new): RenamePlan
+    {
+        throw new LogicException('MySQL rename is implemented in a later task.');
     }
 
     private function charsetClause(?string $charset, ?string $collation): string
