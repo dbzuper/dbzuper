@@ -282,7 +282,7 @@ class DatabaseActions
                 $ran = array_merge([], ...array_map(fn (RenameStep $s) => $s->sql, array_slice($plan->steps, 0, $e->step)));
                 $this->history->recordAdmin($server->forDatabase($old), "-- Rename database: {$old} → {$new}", $ran, $record->error ?? $e->getMessage(), self::since($started));
 
-                throw $e;
+                throw $e->forRename($record->id);
             }
             $this->history->recordAdmin($server->forDatabase($new), "-- Rename database: {$old} → {$new}", $plan->sql(), null, self::since($started));
 

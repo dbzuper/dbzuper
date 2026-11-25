@@ -155,8 +155,8 @@ final class MySqlRenamePlanner
         $routines = $of('procedure', 'function', 'event');
 
         $steps = [
-            new RenameStep('Set a 10-second lock wait timeout', ['SET SESSION lock_wait_timeout = 10']),
-            new RenameStep("Create database {$new}", $this->admin->createSql($new, $defaults['charset'], $defaults['collation']), $this->admin->dropSql($new)),
+            new RenameStep('Set a 10-second lock wait timeout', [MySqlDatabaseAdmin::LOCK_WAIT]),
+            new RenameStep("Create database {$new}", $this->admin->createSql($new, $defaults['charset'], $defaults['collation']), [$this->admin->dropStatement($new)]),
         ];
 
         // Dependents first, so each undo recreates a view after the views it reads.
@@ -181,7 +181,7 @@ final class MySqlRenamePlanner
             $steps[] = new RenameStep($label('Drop', $item, $old), [$drop($item, $old)], $create($item, $old));
         }
 
-        $steps[] = new RenameStep("Drop database {$old}", $this->admin->dropSql($old), [], function (Connection $db) use ($old) {
+        $steps[] = new RenameStep("Drop database {$old}", [$this->admin->dropStatement($old)], [], function (Connection $db) use ($old) {
             $left = array_merge(...array_map(
                 fn (array $kind) => array_map(fn (string $name) => "{$kind[0]} {$name}", $kind[1]),
                 $this->leftovers($db, $old),

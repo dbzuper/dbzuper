@@ -15,14 +15,27 @@ class MySqlDatabaseAdmin implements DatabaseAdmin
         return ['CREATE DATABASE '.$this->driver->quoteIdentifier($name).$this->charsetClause($charset, $collation)];
     }
 
+    /**
+     * Both statements wait for every metadata lock on the database's tables; a session idling in an open transaction
+     * would otherwise hold them up for the server's lock_wait_timeout (a year by default), and the queued exclusive
+     * lock would block every new query on the database meanwhile.
+     */
+    public const LOCK_WAIT = 'SET SESSION lock_wait_timeout = 10';
+
     public function dropSql(string $name): array
     {
-        return ['DROP DATABASE '.$this->driver->quoteIdentifier($name)];
+        return [self::LOCK_WAIT, $this->dropStatement($name)];
+    }
+
+    /** The bare DROP DATABASE, for callers that set the lock wait themselves (the rename steps). */
+    public function dropStatement(string $name): string
+    {
+        return 'DROP DATABASE '.$this->driver->quoteIdentifier($name);
     }
 
     public function collationSql(string $name, string $charset, string $collation): array
     {
-        return ['ALTER DATABASE '.$this->driver->quoteIdentifier($name).$this->charsetClause($charset, $collation)];
+        return [self::LOCK_WAIT, 'ALTER DATABASE '.$this->driver->quoteIdentifier($name).$this->charsetClause($charset, $collation)];
     }
 
     public function supportsCollation(): bool

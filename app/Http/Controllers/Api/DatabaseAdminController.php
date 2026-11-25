@@ -50,10 +50,7 @@ class DatabaseAdminController extends Controller
         try {
             $record = $this->actions->rename($connection, $this->user($request), $database, $new);
         } catch (RenameFailed $e) {
-            $record = DatabaseRename::query()
-                ->where('saved_connection_id', $connection->getKey())
-                ->where('old_name', $database)->where('new_name', $new)
-                ->latest('id')->first();
+            $record = $e->renameId === null ? null : DatabaseRename::query()->find($e->renameId);
 
             return response()->json([
                 'message' => $e->getMessage(),
@@ -63,7 +60,7 @@ class DatabaseAdminController extends Controller
                 'undone' => $e->undone,
                 'undo_failed_step' => $e->undoFailedStep,
                 'undo_failure' => $e->undoFailure,
-                'rename_id' => $record?->id,
+                'rename_id' => $e->renameId,
                 'definitions_sql' => $e->undone || $record === null ? null : self::definitionsSql($record),
             ], 422);
         }

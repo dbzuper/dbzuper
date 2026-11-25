@@ -40,6 +40,14 @@ function actExists(string $engine, string $name): bool
     return (int) $stmt->fetchColumn() > 0;
 }
 
+/** @return list<string> */
+function actDropSql(string $engine): array
+{
+    $drop = 'DROP DATABASE '.actQuote($engine, ACT_DB);
+
+    return $engine === 'pgsql' ? [$drop] : ['SET SESSION lock_wait_timeout = 10', $drop];
+}
+
 /** A database with two tables and (MySQL) a view, so a MySQL rename runs several steps. */
 function actFixture(string $engine): void
 {
@@ -120,7 +128,9 @@ it('creates a MySQL database with a charset and collation', function (string $en
     $this->putJson('/api/c/'.$server->id.'/databases/'.ACT_DB.'/collation', ['charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci'])->assertOk();
     expect($this->getJson('/api/c/'.$server->id.'/databases/options?database='.ACT_DB)->json('current'))
         ->toBe(['charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci'])
-        ->and(actHistory($server, ACT_DB)[1])->toBe('-- Change collation: '.ACT_DB." → utf8mb4 / utf8mb4_unicode_ci\nALTER DATABASE `".ACT_DB.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+        ->and(actHistory($server, ACT_DB)[1])->toBe('-- Change collation: '.ACT_DB.' → utf8mb4 / utf8mb4_unicode_ci
+SET SESSION lock_wait_timeout = 10
+ALTER DATABASE `'.ACT_DB.'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
 
     $this->postJson('/api/c/'.$server->id.'/databases', ['name' => ACT_NEW, 'charset' => 'utf8mb4', 'collation' => 'latin1_swedish_ci'])
         ->assertUnprocessable()->assertJsonValidationErrors('collation');
@@ -183,15 +193,67 @@ it('drops a database and forgets its layout', function (string $engine) {
     $server->forDatabase(ACT_DB)->layout()->create(['payload' => ['nodes' => []]]);
 
     $preview = $this->actingAs($server->user)->postJson('/api/c/'.$server->id.'/databases/preview', ['action' => 'drop', 'name' => ACT_DB])->assertOk()->json();
-    expect($preview['sql'])->toBe(['DROP DATABASE '.actQuote($engine, ACT_DB)])
+    expect($preview['sql'])->toBe(actDropSql($engine))
         ->and($preview['blockers'])->toBe([]);
 
     $this->deleteJson('/api/c/'.$server->id.'/databases/'.ACT_DB, ['confirm' => ACT_DB])->assertOk();
 
     expect(actExists($engine, ACT_DB))->toBeFalse()
         ->and(LayoutPosition::query()->where('connection_id', $server->id)->count())->toBe(0)
-        ->and(actHistory($server, ACT_DB))->toBe(['-- Drop database: '.ACT_DB."\nDROP DATABASE ".actQuote($engine, ACT_DB)]);
-})->with(['mysql', 'pgsql']);
+        ->and(actHistory($server, ACT_DB))->toBe(['-- Drop database: '.ACT_DB."\n".implode("\n", actDropSql($engine))]);
+})->with(['mysql', 'mariadb', 'pgsql']);
+
+it('gives up a drop that waits on another session\'s metadata lock', function (string $engine) {
+    $server = actStart($engine);
+    actFixture($engine);
+    // No default database, so PROCESSLIST doesn't show the session as using the database.
+    $holder = Engines::serverPdo($engine);
+    $holder->exec('begin');
+    $holder->query('select * from '.actQuote($engine, ACT_DB).'.customers')->fetchAll();
+
+    try {
+        $started = microtime(true);
+        $this->actingAs($server->user)->deleteJson('/api/c/'.$server->id.'/databases/'.ACT_DB, ['confirm' => ACT_DB])
+            ->assertUnprocessable()->assertJsonStructure(['error' => ['kind', 'message']]);
+        expect(microtime(true) - $started)->toBeLessThan(15.0);
+    } finally {
+        $holder->exec('rollback');
+        $holder = null;
+    }
+
+    $entry = QueryHistoryEntry::query()->where('connection_id', $server->id)->where('database', ACT_DB)->sole();
+    expect($entry->status)->toBe('error')
+        ->and($entry->sql)->toBe('-- Drop database: '.ACT_DB."\n".implode("\n", actDropSql($engine)))
+        ->and(actExists($engine, ACT_DB))->toBeTrue();
+})->with(['mysql', 'mariadb']);
+
+it('records a failed rename under the old name', function () {
+    $server = actStart('mysql');
+    actFixture('mysql');
+    $holder = Engines::serverPdo('mysql');
+    $holder->exec('begin');
+    $holder->query('select * from '.actQuote('mysql', ACT_DB).'.customers')->fetchAll();
+
+    try {
+        $response = $this->actingAs($server->user)->postJson('/api/c/'.$server->id.'/databases/'.ACT_DB.'/rename', ['new_name' => ACT_NEW])
+            ->assertUnprocessable()->assertJson(['undone' => true]);
+    } finally {
+        $holder->exec('rollback');
+        $holder = null;
+    }
+
+    $record = DatabaseRename::query()->sole();
+    expect($response->json('rename_id'))->toBe($record->id)
+        ->and($record->status)->toBe(DatabaseRenameStatus::Failed)
+        ->and(actHistory($server, ACT_NEW))->toBe([])
+        ->and(actExists('mysql', ACT_DB))->toBeTrue()
+        ->and(actExists('mysql', ACT_NEW))->toBeFalse();
+    $entry = QueryHistoryEntry::query()->where('connection_id', $server->id)->where('database', ACT_DB)->sole();
+    expect($entry->status)->toBe('error')
+        ->and($entry->sql)->toStartWith('-- Rename database: '.ACT_DB.' → '.ACT_NEW."\nSET SESSION lock_wait_timeout = 10\n")
+        ->and($entry->sql)->toContain('RENAME TABLE')
+        ->and($entry->error)->toBe($record->error);
+});
 
 it('refuses to drop or rename a database while it is being backed up', function () {
     $server = actStart('mysql');
@@ -213,10 +275,28 @@ it('refuses to drop or rename a database while it is being backed up', function 
 
 it('records a failed create with the database error', function () {
     $server = actStart('mysql');
+    // Passes DBZuper's checks, but MySQL refuses names that end in a space.
+    $name = ACT_DB.' ';
+
+    $this->actingAs($server->user)->postJson('/api/c/'.$server->id.'/databases', ['name' => $name])
+        ->assertUnprocessable()->assertJsonStructure(['error' => ['kind', 'message']]);
+
+    $entry = QueryHistoryEntry::query()->where('connection_id', $server->id)->sole();
+    expect($entry->database)->toBe($name)
+        ->and($entry->status)->toBe('error')
+        ->and($entry->sql)->toBe("-- Create database: {$name}
+CREATE DATABASE `{$name}`")
+        ->and($entry->error)->not->toBeEmpty();
+});
+
+it('reports a login the server refuses as a database error, without a history entry', function () {
+    $server = actStart('mysql');
     $server->forceFill(['username' => 'dbzuper_test_act_nobody', 'password' => 'x'])->save();
 
     $this->actingAs($server->user)->postJson('/api/c/'.$server->id.'/databases', ['name' => ACT_DB])
-        ->assertUnprocessable()->assertJsonStructure(['error' => ['kind', 'message']]);
+        ->assertUnprocessable()->assertJsonPath('error.kind', 'auth');
+
+    expect(QueryHistoryEntry::query()->where('connection_id', $server->id)->count())->toBe(0);
 });
 
 it('records a failed drop in history as an error', function () {

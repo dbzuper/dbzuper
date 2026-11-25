@@ -30,7 +30,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Upload chunks are raw bytes, never inspected as form or JSON input.
         $verbatim = fn (Request $request) => $request->is('api/c/*/tables/*/changes') || $request->is('api/c/*/transfers/*/upload');
         // Database names are kept exactly too, so a name with a trailing space can still be typed to confirm a drop.
-        $databaseNames = fn (Request $request) => $request->is('api/c/*/databases', 'api/c/*/databases/*');
+        $databaseNames = fn (Request $request) => preg_match('#^api/c/[^/]+/databases(/[^/]+(/(rename|collation))?)?$#', $request->path()) === 1;
         $middleware->trimStrings(except: [$verbatim, $databaseNames]);
         $middleware->convertEmptyStringsToNull(except: [$verbatim]);
 

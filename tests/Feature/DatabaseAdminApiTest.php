@@ -11,6 +11,8 @@ use App\Enums\DriverName;
 use App\Models\DatabaseRename;
 use App\Models\SavedConnection;
 use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 
 beforeEach(function () {
@@ -34,6 +36,14 @@ function adminRoutes(): array
 
 function adminCall(string $method, string $ref, string $path, array $body = []): TestResponse
 {
+    if (str_contains($path, '{rename}')) {
+        $server = test()->server;
+        $rename = DatabaseRename::create([
+            'saved_connection_id' => $server->id, 'user_id' => $server->user_id,
+            'old_name' => 'shop', 'new_name' => 'shop_v2', 'status' => DatabaseRenameStatus::UndoFailed,
+        ]);
+        $path = str_replace('{rename}', (string) $rename->id, $path);
+    }
     $url = '/api/c/'.$ref.$path;
 
     return $method === 'get' ? test()->getJson($url) : test()->{$method.'Json'}($url, $body);
@@ -47,7 +57,7 @@ it('has no database actions for fixed connections, scoped refs or SQLite', funct
     adminCall($method, (string) $fixed->id, $path, $body)->assertNotFound();
     adminCall($method, $this->server->id.':shop', $path, $body)->assertNotFound();
     adminCall($method, (string) $sqlite->id, $path, $body)->assertNotFound();
-})->with(adminRoutes());
+})->with([...adminRoutes(), 'dismiss' => ['post', '/database-renames/{rename}/dismiss', []]]);
 
 it('forbids other users', function (string $method, string $path, array $body) {
     $this->actingAs(User::factory()->create());
@@ -170,7 +180,7 @@ it('rejects renaming a database to its own name', function () {
 });
 
 it('reports a failed rename with its step and whether it was undone', function () {
-    $this->actions->shouldReceive('rename')->once()->andThrow(new RenameFailed(4, 'Move 2 tables to shop_v2', 'Lock wait timeout exceeded', true));
+    $this->actions->shouldReceive('rename')->once()->andThrow(new RenameFailed(4, 'Move 2 tables to shop_v2', 'Lock wait timeout exceeded', true, renameId: 77));
 
     $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/databases/shop/rename', ['new_name' => 'shop_v2'])
         ->assertUnprocessable()
@@ -179,7 +189,23 @@ it('reports a failed rename with its step and whether it was undone', function (
             'step' => 4,
             'label' => 'Move 2 tables to shop_v2',
             'undone' => true,
+            'rename_id' => 77,
+            'definitions_sql' => null,
         ]);
+});
+
+it('trims input on other routes below a databases path', function () {
+    Route::post('api/c/{connection}/databases/{database}/tables/{table}/echo', fn (Request $request) => ['v' => $request->input('v')])
+        ->middleware('web');
+
+    $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/databases/shop/tables/t/echo', ['v' => ' x '])
+        ->assertExactJson(['v' => 'x']);
+});
+
+it('keeps a new database name exactly as typed', function () {
+    $this->actions->shouldReceive('create')->once()->withArgs(fn ($s, $u, $name) => $name === ' shop ');
+
+    $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/databases', ['name' => ' shop '])->assertCreated();
 });
 
 it('refuses an action with blockers or a conflict', function () {
@@ -227,6 +253,15 @@ describe('renames needing attention', function () {
 
         expect($rename->fresh()->dismissed_at)->not->toBeNull();
         expect($this->getJson('/api/c/'.$this->server->id.'/databases')->json('renames'))->toBe([]);
+    });
+
+    it('dismisses a rename on a read-only connection', function () {
+        $this->server->forceFill(['read_only' => true])->save();
+        $rename = ($this->rename)(['status' => DatabaseRenameStatus::UndoFailed]);
+
+        $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/database-renames/'.$rename->id.'/dismiss')->assertNoContent();
+
+        expect($rename->fresh()->dismissed_at)->not->toBeNull();
     });
 
     it('does not dismiss a rename that is still running', function () {

@@ -12,8 +12,9 @@ it('builds MySQL create, drop and collation SQL', function () {
 
     expect($admin->createSql('shop-new', 'utf8mb4', 'utf8mb4_unicode_ci'))->toBe(['CREATE DATABASE `shop-new` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'])
         ->and($admin->createSql('shop-new', null, null))->toBe(['CREATE DATABASE `shop-new`'])
-        ->and($admin->dropSql('shop-new'))->toBe(['DROP DATABASE `shop-new`'])
-        ->and($admin->collationSql('x', 'utf8mb4', 'utf8mb4_bin'))->toBe(['ALTER DATABASE `x` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin'])
+        ->and($admin->dropSql('shop-new'))->toBe(['SET SESSION lock_wait_timeout = 10', 'DROP DATABASE `shop-new`'])
+        ->and($admin->dropStatement('shop-new'))->toBe('DROP DATABASE `shop-new`')
+        ->and($admin->collationSql('x', 'utf8mb4', 'utf8mb4_bin'))->toBe(['SET SESSION lock_wait_timeout = 10', 'ALTER DATABASE `x` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin'])
         ->and($admin->supportsCollation())->toBeTrue();
 });
 
