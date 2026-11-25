@@ -162,3 +162,99 @@ it('runs a step whose check passes', function () {
 
     expect(runnerLog($db))->toBe(['1']);
 });
+
+/** Makes the $nth save of a DatabaseRename (counting from now) throw, as a broken app database would. */
+function failNthRenameSave(int $nth): void
+{
+    $saves = 0;
+    DatabaseRename::saving(function () use (&$saves, $nth) {
+        if (++$saves === $nth) {
+            throw new RuntimeException('app database is gone');
+        }
+    });
+}
+
+it('keeps running when a journal write fails mid-run', function () {
+    $db = runnerDb();
+    $record = runnerRecord();
+    failNthRenameSave(1);
+    $plan = new RenamePlan(steps: [
+        new RenameStep('one', ["insert into log values ('1')"], ["insert into log values ('u1')"]),
+        new RenameStep('two', ["insert into log values ('2')"], ["insert into log values ('u2')"]),
+    ]);
+
+    (new RenameRunner)->run($db, $plan, $record);
+
+    expect(runnerLog($db))->toBe(['1', '2'])
+        ->and($record->status)->toBe(DatabaseRenameStatus::Done)
+        ->and($record->fresh()->status)->toBe(DatabaseRenameStatus::Done);
+});
+
+it('still undoes when a journal write fails before a failing step', function () {
+    $db = runnerDb();
+    $record = runnerRecord();
+    failNthRenameSave(2);
+    $plan = new RenamePlan(steps: [
+        new RenameStep('one', ["insert into log values ('1')"], ["insert into log values ('u1')"]),
+        new RenameStep('two', ["insert into log values ('2')"], ["insert into log values ('u2')"]),
+        new RenameStep('three', ['not valid sql'], []),
+    ]);
+
+    try {
+        (new RenameRunner)->run($db, $plan, $record);
+        $this->fail('expected RenameFailed');
+    } catch (RenameFailed $e) {
+        expect($e->step)->toBe(3)->and($e->undone)->toBeTrue();
+    }
+
+    expect(runnerLog($db))->toBe(['1', '2', 'u2', 'u1'])
+        ->and($record->fresh()->status)->toBe(DatabaseRenameStatus::Failed);
+});
+
+it('reports success when only the final journal write fails', function () {
+    $db = runnerDb();
+    $record = runnerRecord();
+    failNthRenameSave(2);
+    $plan = new RenamePlan(steps: [new RenameStep('one', ["insert into log values ('1')"], ["insert into log values ('u1')"])]);
+
+    (new RenameRunner)->run($db, $plan, $record);
+
+    expect(runnerLog($db))->toBe(['1'])
+        ->and($record->status)->toBe(DatabaseRenameStatus::Done)
+        ->and($record->fresh()->step)->toBe(1);
+});
+
+it('throws RenameFailed when the failure record cannot be written', function () {
+    $db = runnerDb();
+    $record = runnerRecord();
+    failNthRenameSave(2);
+    $plan = new RenamePlan(steps: [
+        new RenameStep('one', ["insert into log values ('1')"], ["insert into log values ('u1')"]),
+        new RenameStep('two', ['not valid sql'], []),
+    ]);
+
+    expect(fn () => (new RenameRunner)->run($db, $plan, $record))->toThrow(RenameFailed::class);
+    expect(runnerLog($db))->toBe(['1', 'u1'])
+        ->and($record->error)->toStartWith('Step 2 (two): ');
+});
+
+it('fails the undo when its check throws, without running its SQL', function () {
+    $db = runnerDb();
+    $record = runnerRecord();
+    $plan = new RenamePlan(steps: [
+        new RenameStep('one', ["insert into log values ('1')"], ["insert into log values ('u1')"], undoCheck: function () {
+            throw new RuntimeException('b still holds objects');
+        }),
+        new RenameStep('two', ['not valid sql'], []),
+    ]);
+
+    try {
+        (new RenameRunner)->run($db, $plan, $record);
+        $this->fail('expected RenameFailed');
+    } catch (RenameFailed $e) {
+        expect($e->undone)->toBeFalse()->and($e->undoFailedStep)->toBe(1)->and($e->undoFailure)->toBe('b still holds objects');
+    }
+
+    expect(runnerLog($db))->toBe(['1'])
+        ->and($record->fresh()->status)->toBe(DatabaseRenameStatus::UndoFailed);
+});

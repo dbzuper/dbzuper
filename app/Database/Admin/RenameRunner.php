@@ -8,7 +8,12 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
 use Throwable;
 
-/** Executes a rename plan step by step, journalling progress and reversing completed steps on failure. */
+/**
+ * Executes a rename plan step by step, journalling progress and reversing completed steps on failure.
+ *
+ * The journal is advisory while the request lives: a failed write to it is reported and the run carries on, so
+ * neither the database work nor the decision to undo ever depends on DBZuper's own database.
+ */
 class RenameRunner
 {
     /**
@@ -39,19 +44,34 @@ class RenameRunner
                         default => 'steps '.($k + 1).'..'.($number - 1).' were undone',
                     };
                 }
-                $record->forceFill([
+                $this->journal($record, [
                     'status' => $undoFailure === null ? DatabaseRenameStatus::Failed : DatabaseRenameStatus::UndoFailed,
                     'error' => $error,
-                ])->save();
+                ]);
 
                 throw new RenameFailed($number, $step->label, $message, $undoFailure === null, $undoFailure['step'] ?? null, $undoFailure['message'] ?? null);
             }
 
             $completed[$number] = $step;
-            $record->forceFill(['step' => $number])->save();
+            $this->journal($record, ['step' => $number]);
         }
 
-        $record->forceFill(['status' => DatabaseRenameStatus::Done])->save();
+        $this->journal($record, ['status' => DatabaseRenameStatus::Done]);
+    }
+
+    /**
+     * Records progress; a failure to write is reported, never thrown. The attributes stay set on $record either way.
+     *
+     * @param  array<string, mixed>  $attributes
+     */
+    private function journal(DatabaseRename $record, array $attributes): void
+    {
+        $record->forceFill($attributes);
+        try {
+            $record->save();
+        } catch (Throwable $e) {
+            report($e);
+        }
     }
 
     /**
@@ -64,6 +84,9 @@ class RenameRunner
     {
         foreach (array_reverse($completed, true) as $number => $step) {
             try {
+                if ($step->undoCheck !== null) {
+                    ($step->undoCheck)($db);
+                }
                 foreach ($step->undo as $sql) {
                     $db->statement($sql);
                 }
