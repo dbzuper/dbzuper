@@ -215,51 +215,164 @@ it('blocks a case-only rename when the server folds database names', function (s
         ->and($blockers[0])->toContain('already exists');
 })->with(['mysql', 'mariadb']);
 
+/** Blockers containing $needle. */
+function renBlockersWith(array $blockers, string $needle): array
+{
+    return array_values(array_filter($blockers, fn (string $b) => str_contains($b, $needle)));
+}
+
+/** A login with every database-level privilege on the dbzuper_test_ren* databases, plus $extra statements run as root. */
+function renLogin(string $engine, array $extra = []): array
+{
+    $pdo = Engines::serverPdo($engine);
+    $login = "'".REN_LOGIN."'@'%'";
+    $pdo->exec("create user {$login} identified by 'secret'");
+    $pdo->exec("grant all on `dbzuper\\_test\\_ren%`.* to {$login}");
+    foreach ($extra as $sql) {
+        $pdo->exec(str_replace('{login}', $login, $sql));
+    }
+
+    return ['username' => REN_LOGIN, 'password' => 'secret'];
+}
+
+/** A database with one table whose trigger is defined by $definer (created by root). */
+function renDefinedTrigger(string $engine, string $definer): void
+{
+    $pdo = Engines::serverPdo($engine);
+    $d = REN_OLD;
+    $pdo->exec("create database `{$d}`");
+    $pdo->exec("create table `{$d}`.customers (id int primary key, name varchar(20))");
+    $pdo->exec("create definer = {$definer} trigger `{$d}`.trg_customers before insert on `{$d}`.customers for each row set new.name = upper(new.name)");
+}
+
 it('blocks when an object has another definer and the login cannot set definers', function (string $engine) {
     renStart($engine);
     $pdo = Engines::serverPdo($engine);
-    $d = REN_OLD;
     $definer = "'".REN_DEFINER."'@'%'";
-    $login = "'".REN_LOGIN."'@'%'";
-    foreach ([
-        "create database `{$d}`",
-        "create table `{$d}`.customers (id int primary key, name varchar(20))",
-        "create user {$definer} identified by 'secret'",
-        "grant all on `{$d}`.* to {$definer}",
-        "create user {$login} identified by 'secret'",
-        "grant all on `dbzuper\_test\_ren%`.* to {$login}",
-        "create definer = {$definer} trigger `{$d}`.trg_customers before insert on `{$d}`.customers for each row set new.name = upper(new.name)",
-        "create definer = {$login} procedure `{$d}`.p_mine() select 1",
-    ] as $sql) {
-        $pdo->exec($sql);
-    }
+    $pdo->exec("create user {$definer} identified by 'secret'");
+    renDefinedTrigger($engine, $definer);
+    $login = renLogin($engine);
+    $pdo->exec("create definer = '".REN_LOGIN."'@'%' procedure `".REN_OLD.'`.p_mine() select 1');
 
-    $plan = renPlan($engine, overrides: ['username' => REN_LOGIN, 'password' => 'secret']);
+    $plan = renPlan($engine, overrides: $login);
+    $definerBlockers = renBlockersWith($plan->blockers, 'defined by other users');
 
     expect($plan->inventory)->toMatchArray(['tables' => 1, 'triggers' => 1, 'procedures' => 1])
-        ->and($plan->blockers)->toHaveCount(1)
-        ->and($plan->blockers[0])->toContain('trg_customers')
-        ->and($plan->blockers[0])->toContain($engine === 'mysql' ? 'SET_ANY_DEFINER' : 'SUPER')
-        ->and($plan->blockers[0])->not->toContain('p_mine');
+        ->and($definerBlockers)->toHaveCount(1)
+        ->and($definerBlockers[0])->toContain('trg_customers')
+        ->and($definerBlockers[0])->toContain($engine === 'mysql' ? 'SET_ANY_DEFINER' : 'SET USER')
+        ->and(renBlockersWith($plan->blockers, 'p_mine'))->toBe([]);
 })->with(['mysql', 'mariadb']);
 
-it('blocks when the login lacks a privilege the objects need', function (string $engine) {
+it('does not take SUPER as the right to set a definer on MariaDB', function () {
+    renStart('mariadb');
+    $definer = "'".REN_DEFINER."'@'%'";
+    Engines::serverPdo('mariadb')->exec("create user {$definer} identified by 'secret'");
+    renDefinedTrigger('mariadb', $definer);
+    $login = renLogin('mariadb', ['grant super on *.* to {login}']);
+
+    $blockers = renBlockersWith(renPlan('mariadb', overrides: $login)->blockers, 'defined by other users');
+
+    expect($blockers)->toHaveCount(1)
+        ->and($blockers[0])->toContain('SET USER')
+        ->and($blockers[0])->not->toContain('SUPER')
+        ->and($blockers[0])->toContain('trg_customers');
+});
+
+it('blocks when a definer account no longer exists and the login lacks ALLOW_NONEXISTENT_DEFINER', function () {
+    renStart('mysql');
+    renDefinedTrigger('mysql', "'".REN_DEFINER."'@'%'");
+    $login = renLogin('mysql', [
+        'grant set_any_definer on *.* to {login}',
+        'grant select on mysql.user to {login}',
+        'grant select on mysql.global_grants to {login}',
+    ]);
+
+    $blockers = renPlan('mysql', overrides: $login)->blockers;
+    $missing = renBlockersWith($blockers, 'ALLOW_NONEXISTENT_DEFINER');
+
+    expect($missing)->toHaveCount(1)
+        ->and($missing[0])->toContain('trg_customers')
+        ->and(renBlockersWith($blockers, 'defined by other users'))->toBe([]);
+});
+
+it('blocks when a definer holds SYSTEM_USER and the login does not', function () {
+    renStart('mysql');
+    $pdo = Engines::serverPdo('mysql');
+    $definer = "'".REN_DEFINER."'@'%'";
+    $pdo->exec("create user {$definer} identified by 'secret'");
+    $pdo->exec("grant system_user on *.* to {$definer}");
+    renDefinedTrigger('mysql', $definer);
+    $login = renLogin('mysql', [
+        'grant set_any_definer on *.* to {login}',
+        'grant select on mysql.user to {login}',
+        'grant select on mysql.global_grants to {login}',
+    ]);
+
+    $systemUser = renBlockersWith(renPlan('mysql', overrides: $login)->blockers, 'SYSTEM_USER');
+
+    expect($systemUser)->toHaveCount(1)
+        ->and($systemUser[0])->toContain('trg_customers');
+});
+
+it('blocks triggers and functions without SUPER while binary logging is on', function () {
+    renStart('mysql');
+    $row = Engines::serverPdo('mysql')->query('select @@log_bin, @@log_bin_trust_function_creators')->fetch(PDO::FETCH_NUM);
+    if ((int) $row[0] === 0 || (int) $row[1] !== 0) {
+        test()->markTestSkipped('The test server has binary logging off or trusts function creators.');
+    }
+    $login = renLogin('mysql');
+    renDefinedTrigger('mysql', "'".REN_LOGIN."'@'%'");
+
+    $binlog = renBlockersWith(renPlan('mysql', overrides: $login)->blockers, 'Binary logging');
+
+    expect($binlog)->toHaveCount(1)
+        ->and($binlog[0])->toContain('trigger trg_customers');
+});
+
+it('blocks when the login cannot see every routine and event', function (string $engine) {
     renStart($engine);
     renFixture($engine);
     $pdo = Engines::serverPdo($engine);
     $login = "'".REN_LOGIN."'@'%'";
     $pdo->exec("create user {$login} identified by 'secret'");
-    $pdo->exec("grant all on `dbzuper\_test\_ren%`.* to {$login}");
-    $pdo->exec("revoke create routine on `dbzuper\_test\_ren%`.* from {$login}");
-    $pdo->exec($engine === 'mysql'
-        ? "grant set_any_definer, show_routine on *.* to {$login}"
-        : "grant set user, show create routine on *.* to {$login}");
+    $pdo->exec("grant create, drop, alter, insert, select on `dbzuper\\_test\\_ren%`.* to {$login}");
 
-    $blockers = renPlan($engine, overrides: ['username' => REN_LOGIN, 'password' => 'secret'])->blockers;
+    $plan = renPlan($engine, overrides: ['username' => REN_LOGIN, 'password' => 'secret']);
+    $hidden = renBlockersWith($plan->blockers, 'hidden procedures or events');
 
-    expect($blockers)->toHaveCount(1)
-        ->and($blockers[0])->toContain('CREATE ROUTINE')
-        ->and($blockers[0])->toContain('p_count');
+    expect($plan->inventory)->toMatchArray(['procedures' => 0, 'functions' => 0, 'events' => 0])
+        ->and($hidden)->toHaveCount(1)
+        ->and($hidden[0])->toBe("Can't check that `".REN_OLD.'` has no hidden procedures or events: this login needs EVENT and '
+            .($engine === 'mysql' ? 'CREATE ROUTINE or ALTER ROUTINE (or SHOW_ROUTINE)' : 'CREATE ROUTINE or ALTER ROUTINE (or SHOW CREATE ROUTINE)').' on it.');
+})->with(['mysql', 'mariadb']);
+
+it('blocks when the login lacks a privilege the objects need', function (string $engine) {
+    renStart($engine);
+    renFixture($engine);
+    $login = renLogin($engine, [
+        'revoke create routine on `dbzuper\\_test\\_ren%`.* from {login}',
+        $engine === 'mysql' ? 'grant set_any_definer, show_routine on *.* to {login}' : 'grant set user, show create routine on *.* to {login}',
+    ]);
+
+    $blockers = renPlan($engine, overrides: $login)->blockers;
+    $routine = renBlockersWith($blockers, 'CREATE ROUTINE privilege');
+
+    expect($routine)->toHaveCount(1)
+        ->and($routine[0])->toContain('p_count')
+        ->and(renBlockersWith($blockers, 'hidden'))->toBe([]);
+})->with(['mysql', 'mariadb']);
+
+it('blocks a view whose reference to the old name cannot be rewritten', function (string $engine) {
+    renStart($engine);
+    renFixture($engine);
+    Engines::serverPdo($engine)->exec('create view `'.REN_OLD.'`.v_alias as select id as `'.REN_OLD.'` from `'.REN_OLD.'`.orders');
+
+    $plan = renPlan($engine);
+
+    expect($plan->blockers)->toHaveCount(1)
+        ->and($plan->blockers[0])->toStartWith("View v_alias can't be moved")
+        ->and(collect($plan->warnings)->first(fn ($w) => str_contains($w, 'v_alias') && str_contains($w, 'left as written')))->toBeNull();
 })->with(['mysql', 'mariadb']);
 
 it('blocks while another session uses the database', function (string $engine) {
@@ -284,11 +397,17 @@ it('warns about grants and about objects in other databases that mention the old
     $pdo->exec('grant select on `'.REN_OLD."`.* to '".REN_LOGIN."'@'%'");
     $pdo->exec('create database `'.REN_OTHER.'`');
     $pdo->exec('create view `'.REN_OTHER.'`.v_remote as select id from `'.REN_OLD.'`.orders');
+    $pdo->exec('create procedure `'.REN_OTHER.'`.p_remote() select id from '.REN_OLD.'.orders');
+    // Only shares a suffix with the old name: not a mention.
+    $pdo->exec('create procedure `'.REN_OTHER.'`.p_lookalike() select id from x'.REN_OLD.'.orders');
 
     $warnings = renPlan($engine)->warnings;
+    $elsewhere = collect($warnings)->first(fn ($w) => str_contains($w, 'in other databases'));
 
     expect(collect($warnings)->first(fn ($w) => str_starts_with($w, "User grants on this database won't move to the new name.") && str_contains($w, REN_LOGIN)))->not->toBeNull()
-        ->and(collect($warnings)->first(fn ($w) => str_contains($w, REN_OTHER.'.v_remote')))->not->toBeNull();
+        ->and($elsewhere)->toContain(REN_OTHER.'.v_remote')
+        ->and($elsewhere)->toContain(REN_OTHER.'.p_remote')
+        ->and($elsewhere)->not->toContain('p_lookalike');
 })->with(['mysql', 'mariadb']);
 
 it('blocks when the old database does not exist', function (string $engine) {

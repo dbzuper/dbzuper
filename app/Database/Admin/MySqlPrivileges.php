@@ -32,7 +32,8 @@ final class MySqlPrivileges
 
     /**
      * @param  array<string, list<string>>  $inventory  object names in $old by kind (tables, views, triggers, …)
-     * @param  list<string>  $definers  objects whose DEFINER is not the login, e.g. "trigger t (definer u@%)"
+     * @param  list<array{object: string, definer: string}>  $definers  objects whose DEFINER is not the login, e.g.
+     *                                                                  ['object' => 'trigger t', 'definer' => 'u@%']
      * @return list<string> one message per missing privilege, naming what needs it
      */
     public static function missing(Connection $db, string $old, string $new, array $inventory, array $definers): array
@@ -71,14 +72,119 @@ final class MySqlPrivileges
             $messages[] = $objects === [] ? $message : $message.', needed for '.implode(', ', $objects);
         }
 
+        $messages = array_merge($messages, self::visibility($grants, $old, $folds, $mariadb));
+        $messages = array_merge($messages, self::binaryLog($db, $grants, $inventory));
+
         if ($definers !== []) {
-            $accepted = $mariadb ? ['SUPER', 'SET USER'] : ['SET_ANY_DEFINER', 'SET_USER_ID', 'SUPER'];
-            $hasAny = array_filter($accepted, fn (string $privilege) => self::hasGlobal($grants, $privilege));
-            if ($hasAny === []) {
-                $privilege = $mariadb ? 'SUPER (or SET USER)' : 'SET_ANY_DEFINER (or SET_USER_ID)';
-                $messages[] = "Objects defined by other users can only be recreated with the {$privilege} privilege, which the connected user lacks: "
-                    .implode(', ', $definers);
+            $messages = array_merge($messages, self::definers($db, $grants, $definers, $mariadb));
+        }
+
+        return $messages;
+    }
+
+    /**
+     * information_schema hides routines and events the login has no rights on, and the final DROP DATABASE would
+     * delete them unseen. So the login must be able to see all of them, whatever the inventory shows.
+     *
+     * @param  array{global: array<string, true>, schemas: list<array{pattern: string, privileges: array<string, true>}>, revoked: list<array{schema: string, privileges: array<string, true>}>}  $grants
+     * @return list<string>
+     */
+    private static function visibility(array $grants, string $old, bool $folds, bool $mariadb): array
+    {
+        $needed = [];
+        if (! self::has($grants, 'EVENT', $old, $folds)) {
+            $needed[] = 'EVENT';
+        }
+        $routineReaders = $mariadb
+            ? ['CREATE ROUTINE', 'ALTER ROUTINE', 'SHOW CREATE ROUTINE']
+            : ['CREATE ROUTINE', 'ALTER ROUTINE'];
+        $seesRoutines = array_any($routineReaders, fn (string $privilege) => self::has($grants, $privilege, $old, $folds))
+            || self::hasGlobal($grants, 'SELECT')
+            || (! $mariadb && self::hasGlobal($grants, 'SHOW_ROUTINE'));
+        if (! $seesRoutines) {
+            $needed[] = $mariadb ? 'CREATE ROUTINE or ALTER ROUTINE (or SHOW CREATE ROUTINE)' : 'CREATE ROUTINE or ALTER ROUTINE (or SHOW_ROUTINE)';
+        }
+
+        return $needed === [] ? [] : ["Can't check that `{$old}` has no hidden procedures or events: this login needs ".implode(' and ', $needed).' on it.'];
+    }
+
+    /**
+     * With binary logging on, creating a trigger or function needs SUPER unless log_bin_trust_function_creators is
+     * set. Without it the move would drop them from the old database and fail to create them anywhere.
+     *
+     * @param  array{global: array<string, true>, schemas: list<array{pattern: string, privileges: array<string, true>}>, revoked: list<array{schema: string, privileges: array<string, true>}>}  $grants
+     * @param  array<string, list<string>>  $inventory
+     * @return list<string>
+     */
+    private static function binaryLog(Connection $db, array $grants, array $inventory): array
+    {
+        $objects = [
+            ...array_map(fn (string $name) => "trigger {$name}", $inventory['triggers'] ?? []),
+            ...array_map(fn (string $name) => "function {$name}", $inventory['functions'] ?? []),
+        ];
+        if ($objects === [] || self::hasGlobal($grants, 'SUPER')) {
+            return [];
+        }
+        $row = $db->selectOne('SELECT @@log_bin AS b, @@log_bin_trust_function_creators AS t');
+        if ((int) $row->b === 0 || (int) $row->t !== 0) {
+            return [];
+        }
+
+        return ['Binary logging is on, so triggers and functions can only be recreated with the SUPER privilege (or with log_bin_trust_function_creators set), which the connected user lacks: '
+            .implode(', ', $objects)];
+    }
+
+    /**
+     * Setting another account as DEFINER needs SET_ANY_DEFINER/SET_USER_ID/SUPER (MySQL) or SET USER (MariaDB;
+     * SUPER doesn't cover it there). On MySQL a definer that holds SYSTEM_USER also needs SYSTEM_USER, and one
+     * that no longer exists needs ALLOW_NONEXISTENT_DEFINER (or SUPER); those two are checked only when the
+     * grant tables are readable. MariaDB accepts a missing definer with a note.
+     *
+     * @param  array{global: array<string, true>, schemas: list<array{pattern: string, privileges: array<string, true>}>, revoked: list<array{schema: string, privileges: array<string, true>}>}  $grants
+     * @param  list<array{object: string, definer: string}>  $definers
+     * @return list<string>
+     */
+    private static function definers(Connection $db, array $grants, array $definers, bool $mariadb): array
+    {
+        $label = fn (array $d) => "{$d['object']} (definer {$d['definer']})";
+        $accepted = $mariadb ? ['SET USER'] : ['SET_ANY_DEFINER', 'SET_USER_ID', 'SUPER'];
+        if (! array_any($accepted, fn (string $privilege) => self::hasGlobal($grants, $privilege))) {
+            $privilege = $mariadb ? 'SET USER' : 'SET_ANY_DEFINER (or SET_USER_ID)';
+
+            return ["Objects defined by other users can only be recreated with the {$privilege} privilege, which the connected user lacks: "
+                .implode(', ', array_map($label, $definers))];
+        }
+        if ($mariadb) {
+            return [];
+        }
+
+        $missingDefiner = [];
+        $systemUser = [];
+        try {
+            foreach ($definers as $d) {
+                $at = strrpos($d['definer'], '@');
+                if ($at === false) {
+                    continue;
+                }
+                $account = [substr($d['definer'], 0, $at), substr($d['definer'], $at + 1)];
+                if ($db->selectOne('SELECT 1 AS x FROM mysql.user WHERE User = ? AND Host = ?', $account) === null) {
+                    $missingDefiner[] = $label($d);
+                } elseif ($db->selectOne("SELECT 1 AS x FROM mysql.global_grants WHERE USER = ? AND HOST = ? AND PRIV = 'SYSTEM_USER'", $account) !== null) {
+                    $systemUser[] = $label($d);
+                }
             }
+        } catch (Throwable) {
+            return [];
+        }
+
+        $messages = [];
+        if ($missingDefiner !== [] && ! self::hasGlobal($grants, 'ALLOW_NONEXISTENT_DEFINER') && ! self::hasGlobal($grants, 'SUPER')) {
+            $messages[] = 'Objects whose definer account no longer exists can only be recreated with the ALLOW_NONEXISTENT_DEFINER privilege, which the connected user lacks: '
+                .implode(', ', $missingDefiner);
+        }
+        if ($systemUser !== [] && ! self::hasGlobal($grants, 'SYSTEM_USER')) {
+            $messages[] = 'Objects defined by accounts with SYSTEM_USER can only be recreated with the SYSTEM_USER privilege, which the connected user lacks: '
+                .implode(', ', $systemUser);
         }
 
         return $messages;
@@ -164,7 +270,7 @@ final class MySqlPrivileges
     {
         // ALL PRIVILEGES covers static privileges (SUPER, MariaDB's SET USER), not MySQL's dynamic ones.
         return isset($grants['global'][$privilege])
-            || (isset($grants['global']['ALL PRIVILEGES']) && in_array($privilege, ['SUPER', 'SET USER'], true));
+            || (isset($grants['global']['ALL PRIVILEGES']) && in_array($privilege, ['SUPER', 'SET USER', 'SELECT'], true));
     }
 
     /** @param array<string, true> $privileges */

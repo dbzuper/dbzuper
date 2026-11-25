@@ -77,11 +77,16 @@ final class MySqlRenamePlanner
             if ($result->changed) {
                 $rewritten[] = $label;
             }
-            if ($result->ambiguous !== []) {
+            if ($item['kind'] === 'view' && ! $result->changed && $result->ambiguous !== []) {
+                // Kept as written, the view would still read from the old database, so creating it in the new one
+                // fails once the tables have moved.
+                $blockers[] = "View {$item['name']} can't be moved: its definition uses {$old} in a way that can't be rewritten safely ("
+                    .implode(', ', $result->ambiguous).')';
+            } elseif ($result->ambiguous !== []) {
                 $ambiguous[] = $label.' ('.implode(', ', $result->ambiguous).')';
             }
             if ($item['definer'] !== $current) {
-                $definers[] = "{$label} (definer {$item['definer']})";
+                $definers[] = ['object' => $label, 'definer' => $item['definer']];
             }
             $captured[] = $item + ['newBody' => $result->changed ? $result->sql : null];
         }
@@ -369,18 +374,21 @@ final class MySqlRenamePlanner
     {
         $like = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $database);
         $patterns = ['%`'.str_replace('`', '``', $like).'`.%', '%'.$like.'.%'];
+        // LIKE can't say where an identifier starts, so `xold.t` matches too; the text is checked again here.
+        $mentions = '/`'.preg_quote(str_replace('`', '``', $database), '/').'`\s*\.|(?<![A-Za-z0-9_$`.\x80-\xff])'
+            .preg_quote($database, '/').'\s*\./';
         $found = [];
 
         try {
-            foreach ($db->select('SELECT TABLE_SCHEMA AS s, TABLE_NAME AS n FROM information_schema.VIEWS
+            foreach ($db->select('SELECT TABLE_SCHEMA AS s, TABLE_NAME AS n, VIEW_DEFINITION AS d FROM information_schema.VIEWS
                 WHERE (VIEW_DEFINITION LIKE ? OR VIEW_DEFINITION LIKE ?) ORDER BY TABLE_SCHEMA, TABLE_NAME', $patterns) as $row) {
-                if ((string) $row->s !== $database) {
+                if ((string) $row->s !== $database && preg_match($mentions, (string) $row->d) === 1) {
                     $found[] = "view {$row->s}.{$row->n}";
                 }
             }
-            foreach ($db->select('SELECT ROUTINE_SCHEMA AS s, ROUTINE_NAME AS n, ROUTINE_TYPE AS t FROM information_schema.ROUTINES
+            foreach ($db->select('SELECT ROUTINE_SCHEMA AS s, ROUTINE_NAME AS n, ROUTINE_TYPE AS t, ROUTINE_DEFINITION AS d FROM information_schema.ROUTINES
                 WHERE (ROUTINE_DEFINITION LIKE ? OR ROUTINE_DEFINITION LIKE ?) ORDER BY ROUTINE_SCHEMA, ROUTINE_NAME', $patterns) as $row) {
-                if ((string) $row->s !== $database) {
+                if ((string) $row->s !== $database && preg_match($mentions, (string) $row->d) === 1) {
                     $found[] = strtolower((string) $row->t)." {$row->s}.{$row->n}";
                 }
             }
