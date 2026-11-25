@@ -3,6 +3,7 @@
 namespace App\Database\Drivers;
 
 use App\Database\Admin\DatabaseAdmin;
+use App\Database\Admin\SqliteTableAdmin;
 use App\Database\Admin\TableAdmin;
 use App\Database\CellValue;
 use App\Database\ColumnKind;
@@ -110,7 +111,7 @@ class SqliteDriver implements Driver
 
     public function tableAdmin(): ?TableAdmin
     {
-        return null;
+        return new SqliteTableAdmin($this);
     }
 
     public function quoteIdentifier(string $name): string
