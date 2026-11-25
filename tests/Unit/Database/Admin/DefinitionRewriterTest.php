@@ -41,8 +41,10 @@ it('matches case exactly', function () {
     expect(rw('select * from shop.orders', 'Shop'))->toBe(['select * from shop.orders', false, []]);
 });
 
-it('treats a middle part as ambiguous', function () {
-    expect(rw('select x.shop.orders from t'))->toBe(['select x.shop.orders from t', false, ['shop.orders']]);
+it('skips old as the table or column part of a qualified name', function () {
+    // Changed by the whole-branch review: a middle part (`x.shop.orders`) is another database's table, not ambiguous.
+    expect(rw('select x.shop.orders from t'))->toBe(['select x.shop.orders from t', false, []]);
+    expect(rw('select t.shop from t'))->toBe(['select t.shop from t', false, []]);
 });
 
 it('deduplicates ambiguous snippets and handles mixed content', function () {
@@ -79,4 +81,27 @@ it('handles escaped backticks and mixed quoting', function () {
 
 it('reports shop.* as ambiguous', function () {
     expect(rw('select shop.* from t'))->toBe(['select shop.* from t', false, ['shop.*']]);
+});
+
+it('rewrites a view with a column named like the database', function () {
+    expect(rw('select `shop`.`orders`.`shop` AS `shop` from `shop`.`orders`'))
+        ->toBe(['select `shop_v2`.`orders`.`shop` AS `shop` from `shop_v2`.`orders`', true, []]);
+});
+
+it('rewrites a database with a table named like it', function () {
+    expect(rw('select `blog`.`blog`.`id` AS `id` from `blog`.`blog`', 'blog', ['blog']))
+        ->toBe(['select `shop_v2`.`blog`.`id` AS `id` from `shop_v2`.`blog`', true, []]);
+    // In a body, too: the table may be named bare.
+    expect(rw('insert into blog (id) select id from blog.blog', 'blog', ['blog']))
+        ->toBe(['insert into blog (id) select id from `shop_v2`.blog', true, []]);
+});
+
+it('still rewrites sure qualifiers when old is also an alias, and reports the two-part ones', function () {
+    expect(rw('select shop.orders, shop.orders.id, shop.f(1) from shop.orders shop', 'shop', ['orders', 'f']))
+        ->toBe(['select shop.orders, `shop_v2`.orders.id, `shop_v2`.f(1) from `shop_v2`.orders shop', true, ['shop.orders', 'shop (used as a name)']]);
+});
+
+it('treats a two-part name as ambiguous when a table named old is in scope', function () {
+    expect(rw('select shop.orders from x.shop'))
+        ->toBe(['select shop.orders from x.shop', false, ['shop.orders', 'shop (used as a name)']]);
 });

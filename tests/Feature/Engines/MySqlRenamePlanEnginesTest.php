@@ -264,13 +264,36 @@ it('blocks when the login lacks a privilege the objects need', function (string 
 it('blocks a view whose reference to the old name cannot be rewritten', function (string $engine) {
     MySqlRename::start($engine);
     MySqlRename::fixture($engine);
-    Engines::serverPdo($engine)->exec('create view `'.MySqlRename::OLD.'`.v_alias as select id as `'.MySqlRename::OLD.'` from `'.MySqlRename::OLD.'`.orders');
+    // A table alias named like the database: `old`.id could mean the alias's column. (A column alias named like
+    // the database is fine since the whole-branch review; see the next test.)
+    Engines::serverPdo($engine)->exec('create view `'.MySqlRename::OLD.'`.v_alias as select `'.MySqlRename::OLD.'`.id from `'.MySqlRename::OLD.'`.orders `'.MySqlRename::OLD.'`');
 
     $plan = MySqlRename::plan($engine);
 
     expect($plan->blockers)->toHaveCount(1)
         ->and($plan->blockers[0])->toStartWith("View v_alias can't be moved")
         ->and(collect($plan->warnings)->first(fn ($w) => str_contains($w, 'v_alias') && str_contains($w, 'left as written')))->toBeNull();
+})->with(['mysql', 'mariadb']);
+
+it('rewrites views with a column or a table named like the database', function (string $engine) {
+    MySqlRename::start($engine);
+    MySqlRename::fixture($engine);
+    $pdo = Engines::serverPdo($engine);
+    $d = MySqlRename::q(MySqlRename::OLD);
+    $pdo->exec("create view {$d}.v_named as select id as {$d} from {$d}.orders");
+    $pdo->exec("create table {$d}.{$d} (id int primary key)");
+    $pdo->exec("create view {$d}.v_self as select {$d}.id from {$d}.{$d}");
+
+    $plan = MySqlRename::plan($engine);
+    $creates = collect($plan->steps)->filter(fn ($s) => str_starts_with($s->label, 'Create view '.MySqlRename::NEW.'.v_'))
+        ->mapWithKeys(fn ($s) => [$s->label => implode('
+', $s->sql)]);
+
+    expect($plan->blockers)->toBe([])
+        ->and(collect($plan->warnings)->first(fn ($w) => str_contains($w, 'left as written')))->toBeNull()
+        ->and($creates['Create view '.MySqlRename::NEW.'.v_named'])->toContain('from `'.MySqlRename::NEW.'`.`orders`')
+        ->and($creates['Create view '.MySqlRename::NEW.'.v_self'])->toContain('from `'.MySqlRename::NEW.'`.`'.MySqlRename::OLD.'`')
+        ->and($creates['Create view '.MySqlRename::NEW.'.v_self'])->not->toContain('`'.MySqlRename::OLD.'`.`'.MySqlRename::OLD.'`');
 })->with(['mysql', 'mariadb']);
 
 it('blocks while another session uses the database', function (string $engine) {

@@ -217,6 +217,28 @@ it('renames between names that need quoting', function (string $engine) {
         ->not->toContain(MySqlRename::ODD_OLD);
 })->with(['mysql', 'mariadb']);
 
+it('renames a database with a table and a view column named like it', function (string $engine) {
+    MySqlRename::start($engine);
+    MySqlRename::fixture($engine);
+    $pdo = Engines::serverPdo($engine);
+    runSeed($pdo, MySqlRename::OLD);
+    $d = MySqlRename::q(MySqlRename::OLD);
+    $pdo->exec("create view {$d}.v_named as select id as {$d} from {$d}.orders");
+    $pdo->exec("create table {$d}.{$d} (id int primary key)");
+    $pdo->exec("insert into {$d}.{$d} values (5)");
+    $pdo->exec("create view {$d}.v_self as select {$d}.id from {$d}.{$d}");
+    $record = runRecord(MySqlRename::OLD, MySqlRename::NEW);
+
+    expect(runRename($engine, $record))->toBeNull();
+
+    $n = MySqlRename::q(MySqlRename::NEW);
+    expect($record->fresh()->status)->toBe(DatabaseRenameStatus::Done)
+        ->and(runExists($pdo, MySqlRename::OLD))->toBeFalse()
+        ->and(runRows($pdo, "select id from {$n}.v_self"))->toBe([['id' => 5]])
+        ->and(count(runRows($pdo, "select * from {$n}.v_named")))->toBe(count(runRows($pdo, "select id from {$n}.orders")));
+    runBehaves($pdo, MySqlRename::NEW);
+})->with(['mysql', 'mariadb']);
+
 it('moves a table created after the first plan, because the rename plans again', function (string $engine) {
     MySqlRename::start($engine);
     MySqlRename::fixture($engine);
