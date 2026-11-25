@@ -1,10 +1,12 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Command } from 'cmdk';
+import { router } from '@inertiajs/react';
 import { useMemo, useRef, useState } from 'react';
 import { useBrowse } from '@/browse/browse-store';
 import { openTableTab } from '@/browse/table-actions';
 import { requestFilterDraft } from '@/components/browse/data-view';
 import { useSidebarPrefs } from '@/browse/sidebar-prefs';
+import { CreateDatabaseDialog } from '@/components/databases/create-database-dialog';
 import { INSPECTOR_HEADING_ID } from '@/components/inspector/inspector-panel';
 import { makeAWish, matchesWish } from '@/lib/easter-eggs';
 import { takePaletteOpener } from '@/lib/workspace-shortcuts';
@@ -19,7 +21,8 @@ import {
 import { pickPathTarget } from '@/universe/path-pick';
 import { searchSchema } from '@/universe/search';
 import { useWorkspace } from '@/universe/store';
-import type { WorkspaceRef } from '@/types/connection';
+import { workspaceUrl } from '@/lib/connections';
+import type { ConnectionSummary, WorkspaceRef } from '@/types/connection';
 
 const itemClass =
     'flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm aria-selected:bg-muted';
@@ -29,13 +32,17 @@ export function CommandPalette({
     snapshot,
     onRefresh,
     readOnly = false,
+    connection,
 }: {
     connectionId: WorkspaceRef;
     snapshot: SchemaSnapshot;
     onRefresh: () => void;
     /** A read-only connection can be backed up but not restored into. */
     readOnly?: boolean;
+    /** A server-level connection can create databases; one with a fixed database cannot. */
+    connection?: ConnectionSummary;
 }) {
+    const [creating, setCreating] = useState(false);
     const open = useWorkspace((s) => s.paletteOpen);
     const setOpen = useWorkspace((s) => s.setPaletteOpen);
     const pathFrom = useWorkspace((s) => s.pathFrom);
@@ -136,6 +143,14 @@ export function CommandPalette({
                       run: () => st.setTransferDialog('restore'),
                   },
               ]),
+        ...(connection?.server_level && !readOnly
+            ? [
+                  {
+                      label: 'New database…',
+                      run: () => setCreating(true),
+                  },
+              ]
+            : []),
         {
             label: st.showInferred
                 ? 'Hide inferred relationships'
@@ -178,177 +193,189 @@ export function CommandPalette({
     ];
 
     return (
-        // cmdk's Command.Dialog, spelled out so the content can take onCloseAutoFocus.
-        <DialogPrimitive.Root
-            open={open}
-            onOpenChange={(o) => (o ? setOpen(true) : close())}
-        >
-            <DialogPrimitive.Portal>
-                <DialogPrimitive.Overlay
-                    cmdk-overlay=""
-                    className="fixed inset-0 z-40 bg-black/40"
-                />
-                <DialogPrimitive.Content
-                    aria-label="Command palette"
-                    aria-describedby={undefined}
-                    cmdk-dialog=""
-                    className="fixed top-[15%] left-1/2 z-50 w-[min(640px,92vw)] -translate-x-1/2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-2xl"
-                    onCloseAutoFocus={(e) => {
-                        const opener = takePaletteOpener();
-                        const heading = focusInspector.current
-                            ? document.getElementById(INSPECTOR_HEADING_ID)
-                            : null;
-                        focusInspector.current = false;
-                        const target = heading ?? opener;
-                        if (!target) return;
-                        e.preventDefault();
-                        target.focus();
-                    }}
-                >
-                    <Command
-                        label="Command palette"
-                        shouldFilter={false}
-                        onKeyDownCapture={(e) => {
-                            if (e.key === 'Enter')
-                                shiftRef.current = e.shiftKey;
-                        }}
-                        onClickCapture={(e) => {
-                            shiftRef.current = e.shiftKey;
+        <>
+            {/* cmdk's Command.Dialog, spelled out so the content can take onCloseAutoFocus. */}
+            <DialogPrimitive.Root
+                open={open}
+                onOpenChange={(o) => (o ? setOpen(true) : close())}
+            >
+                <DialogPrimitive.Portal>
+                    <DialogPrimitive.Overlay
+                        cmdk-overlay=""
+                        className="fixed inset-0 z-40 bg-black/40"
+                    />
+                    <DialogPrimitive.Content
+                        aria-label="Command palette"
+                        aria-describedby={undefined}
+                        cmdk-dialog=""
+                        className="fixed top-[15%] left-1/2 z-50 w-[min(640px,92vw)] -translate-x-1/2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-2xl"
+                        onCloseAutoFocus={(e) => {
+                            const opener = takePaletteOpener();
+                            const heading = focusInspector.current
+                                ? document.getElementById(INSPECTOR_HEADING_ID)
+                                : null;
+                            focusInspector.current = false;
+                            const target = heading ?? opener;
+                            if (!target) return;
+                            e.preventDefault();
+                            target.focus();
                         }}
                     >
-                        {pathFrom && (
-                            <div className="border-b px-3 py-2 text-xs text-muted-foreground">
-                                Find path from {pathFrom} to…
-                            </div>
-                        )}
-                        <Command.Input
-                            value={query}
-                            onValueChange={setQuery}
-                            placeholder={
-                                quick
-                                    ? 'Open a table…'
-                                    : 'Search tables, columns and actions…'
-                            }
-                            className="w-full border-b bg-transparent px-3 py-3 text-sm outline-none"
-                        />
-                        <Command.List className="max-h-[50vh] overflow-auto p-1.5">
-                            <Command.Empty className="px-2 py-3 text-sm text-muted-foreground">
-                                No matches.
-                            </Command.Empty>
-                            {!pathFrom && record && (
-                                <Command.Group
-                                    heading="Records"
-                                    className="text-[10px] tracking-wide text-muted-foreground uppercase"
-                                >
-                                    <Command.Item
-                                        value={`r:${record.table}:${keyDisplay(record.key)}`}
-                                        onSelect={action(() =>
-                                            openRecord(record),
-                                        )}
-                                        className={itemClass}
-                                    >
-                                        <span className="font-mono text-foreground normal-case">
-                                            Open record {record.table} ·{' '}
-                                            {keyDisplay(record.key)}
-                                        </span>
-                                    </Command.Item>
-                                </Command.Group>
+                        <Command
+                            label="Command palette"
+                            shouldFilter={false}
+                            onKeyDownCapture={(e) => {
+                                if (e.key === 'Enter')
+                                    shiftRef.current = e.shiftKey;
+                            }}
+                            onClickCapture={(e) => {
+                                shiftRef.current = e.shiftKey;
+                            }}
+                        >
+                            {pathFrom && (
+                                <div className="border-b px-3 py-2 text-xs text-muted-foreground">
+                                    Find path from {pathFrom} to…
+                                </div>
                             )}
-                            {results.tables.length > 0 && (
-                                <Command.Group
-                                    heading="Tables"
-                                    className="text-[10px] tracking-wide text-muted-foreground uppercase"
-                                >
-                                    {results.tables.map((h) =>
-                                        h.kind === 'table' ? (
-                                            <Command.Item
-                                                key={`t:${h.table}`}
-                                                value={`t:${h.table}`}
-                                                onSelect={() =>
-                                                    pickTable(h.table)
-                                                }
-                                                className={itemClass}
-                                            >
-                                                <span className="font-mono text-foreground normal-case">
-                                                    {h.table}
-                                                </span>
-                                                {h.tableKind === 'view' && (
-                                                    <span className="text-[10px] normal-case">
-                                                        view
-                                                    </span>
-                                                )}
-                                            </Command.Item>
-                                        ) : null,
-                                    )}
-                                </Command.Group>
-                            )}
-                            {!pathFrom &&
-                                !quick &&
-                                results.columns.length > 0 && (
+                            <Command.Input
+                                value={query}
+                                onValueChange={setQuery}
+                                placeholder={
+                                    quick
+                                        ? 'Open a table…'
+                                        : 'Search tables, columns and actions…'
+                                }
+                                className="w-full border-b bg-transparent px-3 py-3 text-sm outline-none"
+                            />
+                            <Command.List className="max-h-[50vh] overflow-auto p-1.5">
+                                <Command.Empty className="px-2 py-3 text-sm text-muted-foreground">
+                                    No matches.
+                                </Command.Empty>
+                                {!pathFrom && record && (
                                     <Command.Group
-                                        heading="Columns"
+                                        heading="Records"
                                         className="text-[10px] tracking-wide text-muted-foreground uppercase"
                                     >
-                                        {results.columns.map((h) =>
-                                            h.kind === 'column' ? (
+                                        <Command.Item
+                                            value={`r:${record.table}:${keyDisplay(record.key)}`}
+                                            onSelect={action(() =>
+                                                openRecord(record),
+                                            )}
+                                            className={itemClass}
+                                        >
+                                            <span className="font-mono text-foreground normal-case">
+                                                Open record {record.table} ·{' '}
+                                                {keyDisplay(record.key)}
+                                            </span>
+                                        </Command.Item>
+                                    </Command.Group>
+                                )}
+                                {results.tables.length > 0 && (
+                                    <Command.Group
+                                        heading="Tables"
+                                        className="text-[10px] tracking-wide text-muted-foreground uppercase"
+                                    >
+                                        {results.tables.map((h) =>
+                                            h.kind === 'table' ? (
                                                 <Command.Item
-                                                    key={`c:${h.table}.${h.column}`}
-                                                    value={`c:${h.table}.${h.column}`}
+                                                    key={`t:${h.table}`}
+                                                    value={`t:${h.table}`}
                                                     onSelect={() =>
-                                                        pickColumn(
-                                                            h.table,
-                                                            h.column,
-                                                        )
+                                                        pickTable(h.table)
                                                     }
                                                     className={itemClass}
                                                 >
                                                     <span className="font-mono text-foreground normal-case">
-                                                        {h.table}.{h.column}
+                                                        {h.table}
                                                     </span>
-                                                    <span className="ml-auto font-mono text-[11px] normal-case">
-                                                        {h.type}
-                                                    </span>
+                                                    {h.tableKind === 'view' && (
+                                                        <span className="text-[10px] normal-case">
+                                                            view
+                                                        </span>
+                                                    )}
                                                 </Command.Item>
                                             ) : null,
                                         )}
                                     </Command.Group>
                                 )}
-                            {!pathFrom && !quick && (
-                                <Command.Group
-                                    heading="Actions"
-                                    className="text-[10px] tracking-wide text-muted-foreground uppercase"
-                                >
-                                    {actions
-                                        .filter(
-                                            (a) =>
-                                                !query ||
-                                                a.label
-                                                    .toLowerCase()
-                                                    .includes(
-                                                        query.toLowerCase(),
-                                                    ),
-                                        )
-                                        .map((a) => (
-                                            <Command.Item
-                                                key={a.label}
-                                                value={`a:${a.label}`}
-                                                onSelect={action(
-                                                    a.run,
-                                                    a.keepOpen,
-                                                )}
-                                                className={itemClass}
-                                            >
-                                                <span className="text-foreground normal-case">
-                                                    {a.label}
-                                                </span>
-                                            </Command.Item>
-                                        ))}
-                                </Command.Group>
-                            )}
-                        </Command.List>
-                    </Command>
-                </DialogPrimitive.Content>
-            </DialogPrimitive.Portal>
-        </DialogPrimitive.Root>
+                                {!pathFrom &&
+                                    !quick &&
+                                    results.columns.length > 0 && (
+                                        <Command.Group
+                                            heading="Columns"
+                                            className="text-[10px] tracking-wide text-muted-foreground uppercase"
+                                        >
+                                            {results.columns.map((h) =>
+                                                h.kind === 'column' ? (
+                                                    <Command.Item
+                                                        key={`c:${h.table}.${h.column}`}
+                                                        value={`c:${h.table}.${h.column}`}
+                                                        onSelect={() =>
+                                                            pickColumn(
+                                                                h.table,
+                                                                h.column,
+                                                            )
+                                                        }
+                                                        className={itemClass}
+                                                    >
+                                                        <span className="font-mono text-foreground normal-case">
+                                                            {h.table}.{h.column}
+                                                        </span>
+                                                        <span className="ml-auto font-mono text-[11px] normal-case">
+                                                            {h.type}
+                                                        </span>
+                                                    </Command.Item>
+                                                ) : null,
+                                            )}
+                                        </Command.Group>
+                                    )}
+                                {!pathFrom && !quick && (
+                                    <Command.Group
+                                        heading="Actions"
+                                        className="text-[10px] tracking-wide text-muted-foreground uppercase"
+                                    >
+                                        {actions
+                                            .filter(
+                                                (a) =>
+                                                    !query ||
+                                                    a.label
+                                                        .toLowerCase()
+                                                        .includes(
+                                                            query.toLowerCase(),
+                                                        ),
+                                            )
+                                            .map((a) => (
+                                                <Command.Item
+                                                    key={a.label}
+                                                    value={`a:${a.label}`}
+                                                    onSelect={action(
+                                                        a.run,
+                                                        a.keepOpen,
+                                                    )}
+                                                    className={itemClass}
+                                                >
+                                                    <span className="text-foreground normal-case">
+                                                        {a.label}
+                                                    </span>
+                                                </Command.Item>
+                                            ))}
+                                    </Command.Group>
+                                )}
+                            </Command.List>
+                        </Command>
+                    </DialogPrimitive.Content>
+                </DialogPrimitive.Portal>
+            </DialogPrimitive.Root>
+            {connection?.server_level && (
+                <CreateDatabaseDialog
+                    connection={connection}
+                    open={creating}
+                    onOpenChange={setCreating}
+                    onCreated={(name) =>
+                        router.visit(workspaceUrl(connection.id, name))
+                    }
+                />
+            )}
+        </>
     );
 }

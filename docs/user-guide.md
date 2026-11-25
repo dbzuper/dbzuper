@@ -156,6 +156,71 @@ What built-in leaves out (the dialog lists it before you start, and the file hea
   see [self-hosting.md](self-hosting.md#backup-and-restore).
 - Only the person who started a backup or restore can see, download or cancel it.
 
+## Managing databases
+
+On a server connection saved without a database (MySQL, MariaDB or PostgreSQL), you can create, rename and drop
+databases, and change a database's default collation, without writing SQL. SQLite connections and connections saved
+with a fixed database don't have these actions.
+
+- **Where:** the **New database** button and each row's **⋯** menu (Rename…, Change collation…, Drop…) on the databases
+  page. **New database…** is also at the bottom of the database switcher in the workspace header and in the command
+  palette (Ctrl/⌘+K). System databases get no **⋯** menu.
+- **SQL preview:** every dialog shows the exact SQL it will run before you confirm, with a Copy button. It updates as
+  you change the inputs.
+- **Read-only connections:** the actions are shown disabled with "This connection is read-only" (the palette leaves
+  New database… out).
+- **History:** each completed action adds a history entry when the connection keeps history.
+
+### New database
+
+- Enter a name. On MySQL and MariaDB, also pick a character set and collation (the server's defaults are
+  pre-selected); the collation list follows the character set. PostgreSQL has no options here.
+- DBZuper opens the new database when it is created.
+
+### Dropping
+
+- Type the database name to confirm.
+- Refused while a backup, restore or rename of that database is running, and on PostgreSQL while other sessions are
+  connected (the dialog says how many).
+- DBZuper's own layout, pins and schema snapshots for that database are deleted; history stays.
+
+### Changing the collation (MySQL and MariaDB)
+
+- Sets the database's default character set and collation. It only affects tables created afterwards; existing tables
+  keep theirs.
+- PostgreSQL can't change a database's collation.
+
+### Renaming
+
+- **PostgreSQL:** runs `ALTER DATABASE … RENAME TO …`. It needs no other sessions connected to the database (the
+  dialog says how many), and a login that owns it (or a superuser) with `CREATEDB`.
+- **MySQL and MariaDB** have no rename, so DBZuper moves everything: it creates the new database, moves the tables
+  (metadata only, so it takes seconds at any size), rebuilds views, triggers, routines and events in it, and drops the
+  old, empty database. The preview lists every step.
+- **Checks before you confirm.** The dialog shows what will move, and Rename stays disabled while any of these blocks
+  it:
+    - the new name exists, or a backup, restore or rename of the database is running;
+    - the login lacks a privilege it needs to recreate the objects as they are, including a privilege to set another
+      account as `DEFINER` on objects it doesn't own (the dialog names the objects and the privilege);
+    - other sessions have the database selected;
+    - routines or events the login can't see;
+    - views or routines that mention `old.` in a way DBZuper can't safely rewrite (an alias or table with the same name);
+    - binary logging is on and the server's function restrictions would refuse recreating a routine or trigger.
+- **Warnings:**
+    - Grants on the old name don't move (database, table and routine level); re-grant them on the new one.
+    - Views and routines in other databases that mention the old name will break. Triggers and events elsewhere aren't
+      scanned.
+    - Stop writes to the database first: for a moment while triggers are dropped and recreated, writes from other
+      sessions skip them.
+- **Lock wait:** each step waits at most 10 seconds for a metadata lock; a busy table fails the step instead of
+  hanging.
+- **If a step fails,** DBZuper undoes the completed steps in reverse and shows the failing step, the error and whether
+  the undo worked. If the undo also fails, or the request dies midway (timeout, crash, closed tab), the databases page
+  shows an **Interrupted** banner: which step was reached, the captured definitions as SQL to copy, and **Dismiss**
+  once you've sorted it out. While it is active, another rename or a backup or restore of either name is refused.
+- **DBZuper's own data follows the rename:** layouts, pins, schema snapshots, history and the last-opened database move
+  to the new name. Other saved connections that point at the old name are not updated.
+
 ## Themes
 
 Dark is the default for new visitors; an appearance already chosen in the browser (including "system") is kept. Switch

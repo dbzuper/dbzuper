@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Create, rename, drop and change the collation of databases**: on a server connection without a fixed database
+  (MySQL, MariaDB, PostgreSQL), the databases page has **New database** and a **⋯** menu per database with Rename…,
+  Change collation… (MySQL/MariaDB) and Drop…. **New database…** is also in the workspace's database switcher and the
+  command palette. Each dialog previews the exact SQL, with a Copy button. Drop needs the name typed and is refused
+  while a backup, restore or rename runs, and on PostgreSQL while other sessions are connected. MySQL and MariaDB
+  rename moves the tables and rebuilds views, triggers, routines and events, with pre-checks, a 10-second lock wait,
+  automatic undo on failure and an Interrupted banner with copyable definitions; layouts, pins and history follow the
+  rename. See the [user guide](docs/user-guide.md#managing-databases).
+
 ## 0.4.2 (2026-11-24)
 
 - **Choose structure and data per table in a backup**: under Tables → Choose…, each ticked table can be backed up as
