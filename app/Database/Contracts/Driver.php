@@ -3,6 +3,7 @@
 namespace App\Database\Contracts;
 
 use App\Database\Admin\DatabaseAdmin;
+use App\Database\Admin\TableAdmin;
 use App\Database\CellValue;
 use App\Database\Query\StatementResult;
 use App\Database\Sql\Classification;
@@ -87,4 +88,7 @@ interface Driver
 
     /** Create, drop and collation SQL for whole databases, or null when the engine has none to manage (SQLite). */
     public function databaseAdmin(): ?DatabaseAdmin;
+
+    /** Rename, duplicate, empty, drop and properties SQL for tables and views, or null when the engine has none yet. */
+    public function tableAdmin(): ?TableAdmin;
 }

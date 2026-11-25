@@ -3,6 +3,7 @@
 namespace App\Database\Drivers;
 
 use App\Database\Admin\DatabaseAdmin;
+use App\Database\Admin\TableAdmin;
 use App\Database\CellValue;
 use App\Database\ColumnKind;
 use App\Database\Contracts\Driver;
@@ -103,6 +104,11 @@ class SqliteDriver implements Driver
     }
 
     public function databaseAdmin(): ?DatabaseAdmin
+    {
+        return null;
+    }
+
+    public function tableAdmin(): ?TableAdmin
     {
         return null;
     }
