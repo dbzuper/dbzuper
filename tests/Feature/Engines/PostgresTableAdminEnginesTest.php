@@ -121,6 +121,19 @@ it('duplicates a structure only, a table without rows and one whose every column
     });
 });
 
+it('keeps the table comment on duplicate', function () {
+    Engines::skipUnlessAvailable('pgsql');
+    $comment = "it's the \"original\" \ 100%";
+    onPgTables(['create table t (id int)', 'create table plain (id int)'], function (TableAdmin $admin, Connection $db) use ($comment) {
+        pgtRun($db, $admin->propertiesSql($db, 't', $admin->properties($db, 't'), ['comment' => $comment]));
+        pgtRun($db, $admin->duplicateSql($db, 't', 'copy', false));
+        pgtRun($db, $admin->duplicateSql($db, 'plain', 'plain2', true));
+
+        expect($admin->properties($db, 'copy')->comment)->toBe($comment)
+            ->and($admin->properties($db, 'plain2')->comment)->toBeNull();
+    });
+});
+
 it('renames and duplicates awkwardly named tables', function () {
     Engines::skipUnlessAvailable('pgsql');
     $names = ['we"ird', 'a.b', 'order items', 'café'];

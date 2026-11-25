@@ -52,6 +52,12 @@ class PostgresTableAdmin implements TableAdmin
         );
 
         $statements = ['CREATE TABLE '.$copy.' (LIKE '.$old.' INCLUDING ALL)'];
+        // LIKE copies column, index and constraint comments but not the table's own.
+        $comment = $db->selectOne("SELECT obj_description(?::regclass, 'pg_class') AS comment", [$regclass])?->comment;
+        if ($comment !== null) {
+            $statements[] = 'COMMENT ON TABLE '.$copy.' IS '.$db->getPdo()->quote((string) $comment);
+        }
+
         $taken = [];
         $counted = [];
 
