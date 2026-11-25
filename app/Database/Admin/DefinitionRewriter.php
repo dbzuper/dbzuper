@@ -25,39 +25,73 @@ final class DefinitionRewriter
         $count = count($tokens);
         $replacement = '`'.str_replace('`', '``', $new).'`';
         $names = array_flip($objects);
-        $out = '';
-        $pos = 0;
-        $changed = false;
+        $edits = [];
         $ambiguous = [];
+        $usedAsName = false;
+        $flag = static function (string $snippet) use (&$ambiguous): void {
+            if (! in_array($snippet, $ambiguous, true)) {
+                $ambiguous[] = $snippet;
+            }
+        };
+        // Comments are skipped when looking for the dot and the name, but then the match is only reported.
+        $sig = static function (int $from) use ($tokens, $count): array {
+            $skipped = false;
+            for ($j = $from; $j < $count; $j++) {
+                if ($tokens[$j]->type !== 'comment') {
+                    return [$tokens[$j], $skipped];
+                }
+                $skipped = true;
+            }
+
+            return [null, $skipped];
+        };
 
         for ($i = 0; $i < $count; $i++) {
             $t = $tokens[$i];
             if (! self::isOld($t, $old)) {
                 continue;
             }
-            $dot = $tokens[$i + 1] ?? null;
-            $next = $tokens[$i + 2] ?? null;
-            if ($dot === null || $dot->type !== 'punct' || $dot->value !== '.' || $next === null) {
+            [$dot, $skipA] = $sig($i + 1);
+            if ($dot === null || $dot->type !== 'punct' || $dot->value !== '.') {
+                $usedAsName = true;
+
+                continue;
+            }
+            $dotIndex = array_search($dot, $tokens, true);
+            [$next, $skipB] = $sig($dotIndex + 1);
+            if ($next === null) {
                 continue;
             }
             $snippet = $t->value.'.'.$next->value;
             $precededByDot = $i > 0 && $tokens[$i - 1]->type === 'punct' && $tokens[$i - 1]->value === '.';
             $isName = in_array($next->type, ['word', 'quoted'], true) && isset($names[$next->identifier()]);
 
-            if ($precededByDot || ! $isName) {
-                if (! in_array($snippet, $ambiguous, true)) {
-                    $ambiguous[] = $snippet;
-                }
+            if ($precededByDot || ! $isName || $skipA || $skipB) {
+                $flag($snippet);
 
                 continue;
             }
-
-            $out .= substr($sql, $pos, $t->start - $pos).$replacement;
-            $pos = $t->end;
-            $changed = true;
+            $edits[] = [$t->start, $t->end, $snippet];
         }
 
-        return new RewriteResult($out.substr($sql, $pos), $changed, $ambiguous);
+        // `old` used as a bare name (alias, table, column) could make any `old.x` an alias reference.
+        if ($usedAsName) {
+            foreach ($edits as [, , $snippet]) {
+                $flag($snippet);
+            }
+            $flag($old.' (used as a name)');
+
+            return new RewriteResult($sql, false, $ambiguous);
+        }
+
+        $out = '';
+        $pos = 0;
+        foreach ($edits as [$start, $end]) {
+            $out .= substr($sql, $pos, $start - $pos).$replacement;
+            $pos = $end;
+        }
+
+        return new RewriteResult($out.substr($sql, $pos), $edits !== [], $ambiguous);
     }
 
     private static function isOld(Token $t, string $old): bool
