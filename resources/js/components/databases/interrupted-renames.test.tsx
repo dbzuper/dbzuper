@@ -87,4 +87,22 @@ describe('InterruptedRenames', () => {
         await waitFor(() => expect(onChanged).toHaveBeenCalled());
         expect(dismiss).toHaveBeenCalledWith(5, 7);
     });
+
+    it("says when the clipboard can't be written", async () => {
+        Object.defineProperty(navigator, 'clipboard', {
+            value: { writeText: vi.fn().mockRejectedValue(new Error('no')) },
+            configurable: true,
+        });
+        render(
+            <InterruptedRenames
+                connectionId={5}
+                renames={[problem()]}
+                onChanged={() => {}}
+            />,
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+        expect(
+            await screen.findByRole('button', { name: "Couldn't copy" }),
+        ).toBeInTheDocument();
+    });
 });

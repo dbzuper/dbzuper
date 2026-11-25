@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -13,6 +13,12 @@ import { Label } from '@/components/ui/label';
 import { actionMessage, databasesApi } from '@/lib/databases-api';
 import type { DatabaseOptions } from '@/lib/databases-api';
 import type { ConnectionSummary } from '@/types/connection';
+import {
+    ActionError,
+    ConfirmReason,
+    OptionsError,
+    previewReason,
+} from './action-ui';
 import { CollationFields } from './collation-fields';
 import { PreviewPanel } from './sql-preview';
 import { useDatabasePreview } from './use-database-preview';
@@ -40,6 +46,9 @@ function CreateForm({ connection, onOpenChange, onCreated }: Props) {
     const [creating, setCreating] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const nameId = useId();
+    const reasonId = useId();
+    const inFlight = useRef(false);
+    const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
         let stopped = false;
@@ -64,7 +73,7 @@ function CreateForm({ connection, onOpenChange, onCreated }: Props) {
         return () => {
             stopped = true;
         };
-    }, [connection.id]);
+    }, [connection.id, attempt]);
 
     const trimmed = name.trim();
     const pickers = options !== null && options.charsets.length > 0;
@@ -76,13 +85,14 @@ function CreateForm({ connection, onOpenChange, onCreated }: Props) {
         ready,
     } = useDatabasePreview(
         connection.id,
-        options !== null && trimmed !== ''
+        (options !== null || optionsError !== null) && trimmed !== ''
             ? { action: 'create', name: trimmed, ...fields }
             : null,
     );
 
     const submit = () => {
-        if (!ready || creating) return;
+        if (!ready || inFlight.current) return;
+        inFlight.current = true;
         setCreating(true);
         setError(null);
         databasesApi
@@ -93,6 +103,7 @@ function CreateForm({ connection, onOpenChange, onCreated }: Props) {
             })
             .catch((e: unknown) => {
                 setError(actionMessage(e, "Couldn't create the database."));
+                inFlight.current = false;
                 setCreating(false);
             });
     };
@@ -141,23 +152,20 @@ function CreateForm({ connection, onOpenChange, onCreated }: Props) {
                         />
                     )}
                     {optionsError && (
-                        <p className="text-xs text-destructive">
-                            {optionsError}
-                        </p>
+                        <OptionsError
+                            message={optionsError}
+                            onRetry={() => {
+                                setOptionsError(null);
+                                setAttempt((n) => n + 1);
+                            }}
+                        />
                     )}
                     <PreviewPanel
                         preview={preview}
                         error={previewError}
                         pending={pending}
                     />
-                    {error && (
-                        <p
-                            role="alert"
-                            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm whitespace-pre-wrap text-destructive"
-                        >
-                            {error}
-                        </p>
-                    )}
+                    {error && <ActionError>{error}</ActionError>}
                     <DialogFooter>
                         <Button
                             type="button"
@@ -166,7 +174,20 @@ function CreateForm({ connection, onOpenChange, onCreated }: Props) {
                         >
                             Cancel
                         </Button>
-                        <Button type="submit" disabled={!ready || creating}>
+                        <ConfirmReason
+                            id={reasonId}
+                            text={
+                                previewReason(
+                                    previewError,
+                                    preview?.blockers,
+                                ) || (trimmed === '' ? 'Enter a name' : '')
+                            }
+                        />
+                        <Button
+                            type="submit"
+                            disabled={!ready || creating}
+                            aria-describedby={reasonId}
+                        >
                             {creating ? 'Creating…' : 'Create'}
                         </Button>
                     </DialogFooter>

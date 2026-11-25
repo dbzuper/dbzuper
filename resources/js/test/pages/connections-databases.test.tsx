@@ -266,6 +266,7 @@ describe('database actions', () => {
         fireEvent.change(await screen.findByLabelText('Type blog to confirm'), {
             target: { value: 'blog' },
         });
+        await screen.findByText(/DROP DATABASE `blog`/);
         fireEvent.click(screen.getByRole('button', { name: 'Drop database' }));
         await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
         expect(api.drop).toHaveBeenCalledWith(5, 'blog', 'blog');

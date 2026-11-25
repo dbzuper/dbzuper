@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -11,6 +11,12 @@ import {
 import { actionMessage, databasesApi } from '@/lib/databases-api';
 import type { DatabaseOptions } from '@/lib/databases-api';
 import type { ConnectionSummary } from '@/types/connection';
+import {
+    ActionError,
+    ConfirmReason,
+    OptionsError,
+    previewReason,
+} from './action-ui';
 import { CollationFields } from './collation-fields';
 import { PreviewPanel } from './sql-preview';
 import { useDatabasePreview } from './use-database-preview';
@@ -41,6 +47,9 @@ function CollationForm({
     const [collation, setCollation] = useState('');
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [attempt, setAttempt] = useState(0);
+    const reasonId = useId();
+    const inFlight = useRef(false);
 
     useEffect(() => {
         let stopped = false;
@@ -65,7 +74,7 @@ function CollationForm({
         return () => {
             stopped = true;
         };
-    }, [connection.id, database]);
+    }, [connection.id, database, attempt]);
 
     const {
         preview,
@@ -80,7 +89,8 @@ function CollationForm({
     );
 
     const submit = () => {
-        if (!ready || saving) return;
+        if (!ready || inFlight.current) return;
+        inFlight.current = true;
         setSaving(true);
         setError(null);
         databasesApi
@@ -91,6 +101,7 @@ function CollationForm({
             })
             .catch((e: unknown) => {
                 setError(actionMessage(e, "Couldn't change the collation."));
+                inFlight.current = false;
                 setSaving(false);
             });
     };
@@ -125,23 +136,20 @@ function CollationForm({
                         />
                     )}
                     {optionsError && (
-                        <p className="text-xs text-destructive">
-                            {optionsError}
-                        </p>
+                        <OptionsError
+                            message={optionsError}
+                            onRetry={() => {
+                                setOptionsError(null);
+                                setAttempt((n) => n + 1);
+                            }}
+                        />
                     )}
                     <PreviewPanel
                         preview={preview}
                         error={previewError}
                         pending={pending}
                     />
-                    {error && (
-                        <p
-                            role="alert"
-                            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm whitespace-pre-wrap text-destructive"
-                        >
-                            {error}
-                        </p>
-                    )}
+                    {error && <ActionError>{error}</ActionError>}
                     <DialogFooter>
                         <Button
                             type="button"
@@ -150,7 +158,18 @@ function CollationForm({
                         >
                             Cancel
                         </Button>
-                        <Button type="submit" disabled={!ready || saving}>
+                        <ConfirmReason
+                            id={reasonId}
+                            text={previewReason(
+                                previewError,
+                                preview?.blockers,
+                            )}
+                        />
+                        <Button
+                            type="submit"
+                            disabled={!ready || saving}
+                            aria-describedby={reasonId}
+                        >
                             {saving ? 'Changing…' : 'Change collation'}
                         </Button>
                     </DialogFooter>

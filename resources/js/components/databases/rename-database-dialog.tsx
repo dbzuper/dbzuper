@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -17,6 +17,7 @@ import {
 } from '@/lib/databases-api';
 import type { DatabasePreview, RenameFailure } from '@/lib/databases-api';
 import type { ConnectionSummary } from '@/types/connection';
+import { ActionError, ConfirmReason, previewReason } from './action-ui';
 import { PreviewPanel, SqlPreview } from './sql-preview';
 import { useDatabasePreview } from './use-database-preview';
 
@@ -56,6 +57,8 @@ function RenameForm({ connection, database, onOpenChange, onChanged }: Props) {
     const [error, setError] = useState<string | null>(null);
     const [failure, setFailure] = useState<RenameFailure | null>(null);
     const nameId = useId();
+    const reasonId = useId();
+    const inFlight = useRef(false);
 
     const trimmed = newName.trim();
     const {
@@ -71,7 +74,8 @@ function RenameForm({ connection, database, onOpenChange, onChanged }: Props) {
     );
 
     const submit = () => {
-        if (!ready || renaming) return;
+        if (!ready || inFlight.current) return;
+        inFlight.current = true;
         setRenaming(true);
         setError(null);
         setFailure(null);
@@ -89,6 +93,7 @@ function RenameForm({ connection, database, onOpenChange, onChanged }: Props) {
                     if (!failed.undone) onChanged();
                 } else
                     setError(actionMessage(e, "Couldn't rename the database."));
+                inFlight.current = false;
                 setRenaming(false);
             });
     };
@@ -158,14 +163,7 @@ function RenameForm({ connection, database, onOpenChange, onChanged }: Props) {
                         pending={pending}
                     />
                     {failure && <FailureNote failure={failure} />}
-                    {error && (
-                        <p
-                            role="alert"
-                            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm whitespace-pre-wrap text-destructive"
-                        >
-                            {error}
-                        </p>
-                    )}
+                    {error && <ActionError>{error}</ActionError>}
                     <DialogFooter>
                         <Button
                             type="button"
@@ -174,7 +172,20 @@ function RenameForm({ connection, database, onOpenChange, onChanged }: Props) {
                         >
                             Cancel
                         </Button>
-                        <Button type="submit" disabled={!ready || renaming}>
+                        <ConfirmReason
+                            id={reasonId}
+                            text={
+                                previewReason(
+                                    previewError,
+                                    preview?.blockers,
+                                ) || (trimmed === '' ? 'Enter a new name' : '')
+                            }
+                        />
+                        <Button
+                            type="submit"
+                            disabled={!ready || renaming}
+                            aria-describedby={reasonId}
+                        >
                             {renaming ? 'Renaming…' : 'Rename'}
                         </Button>
                     </DialogFooter>

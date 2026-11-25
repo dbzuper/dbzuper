@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { databasesApi } from '@/lib/databases-api';
 import type { DatabaseOptions } from '@/lib/databases-api';
+import { ApiError } from '@/lib/http';
 import type { ConnectionSummary } from '@/types/connection';
 import { CollationDialog } from './collation-dialog';
 
@@ -91,5 +92,17 @@ describe('CollationDialog', () => {
             'utf8mb4_bin',
         );
         expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it('retries a failed options fetch', async () => {
+        vi.mocked(databasesApi.options).mockRejectedValueOnce(
+            new ApiError(500, { message: 'Options broke' }),
+        );
+        show();
+        expect(await screen.findByText('Options broke')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(await screen.findByLabelText('Collation')).toHaveTextContent(
+            'utf8mb4_bin',
+        );
     });
 });

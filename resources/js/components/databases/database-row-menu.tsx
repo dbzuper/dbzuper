@@ -14,7 +14,7 @@ import {
     TooltipProvider,
     TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { READ_ONLY_REASON } from '@/components/transfers/transfers-menu';
+import { READ_ONLY_REASON } from '@/lib/read-only';
 import type { DatabaseEntry } from '@/lib/databases-api';
 import type { DriverValue } from '@/types/connection';
 

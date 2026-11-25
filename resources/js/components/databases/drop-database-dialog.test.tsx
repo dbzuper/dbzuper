@@ -74,7 +74,7 @@ describe('DropDatabaseDialog', () => {
             preview({ blockers: ['1 other session is connected to shop'] }),
         );
         show();
-        await screen.findByText('1 other session is connected to shop');
+        await screen.findAllByText('1 other session is connected to shop');
         fireEvent.change(confirmBox(), { target: { value: 'shop' } });
         expect(dropButton()).toBeDisabled();
     });
@@ -106,5 +106,50 @@ describe('DropDatabaseDialog', () => {
             'Lock wait timeout',
         );
         expect(onChanged).not.toHaveBeenCalled();
+    });
+
+    it('keeps Drop disabled while the preview is pending', async () => {
+        vi.mocked(databasesApi.preview).mockReturnValue(new Promise(() => {}));
+        show();
+        fireEvent.change(confirmBox(), { target: { value: 'shop' } });
+        await new Promise((r) => setTimeout(r, 400));
+        expect(dropButton()).toBeDisabled();
+    });
+
+    it('keeps Drop disabled, with the reason, when the preview failed', async () => {
+        vi.mocked(databasesApi.preview).mockRejectedValue(
+            new ApiError(500, { message: 'Preview broke' }),
+        );
+        show();
+        fireEvent.change(confirmBox(), { target: { value: 'shop' } });
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('Preview broke');
+        expect(dropButton()).toBeDisabled();
+        const reason = document.getElementById(
+            dropButton().getAttribute('aria-describedby') ?? '',
+        );
+        expect(reason).toHaveTextContent('Preview broke');
+    });
+
+    it('points the disabled button at what is missing', async () => {
+        show();
+        await screen.findByText(/DROP DATABASE/);
+        const reason = () =>
+            document.getElementById(
+                dropButton().getAttribute('aria-describedby') ?? '',
+            );
+        expect(reason()).toHaveTextContent('Type the database name to confirm');
+    });
+
+    it('drops once on a double click', async () => {
+        const drop = vi
+            .spyOn(databasesApi, 'drop')
+            .mockReturnValue(new Promise(() => {}));
+        show();
+        await screen.findByText(/DROP DATABASE/);
+        fireEvent.change(confirmBox(), { target: { value: 'shop' } });
+        fireEvent.submit(confirmBox().closest('form')!);
+        fireEvent.submit(confirmBox().closest('form')!);
+        expect(drop).toHaveBeenCalledTimes(1);
     });
 });

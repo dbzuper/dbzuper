@@ -1,5 +1,5 @@
 import { TriangleAlert } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -12,6 +12,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { actionMessage, databasesApi } from '@/lib/databases-api';
 import type { ConnectionSummary } from '@/types/connection';
+import { ActionError, ConfirmReason, previewReason } from './action-ui';
 import { PreviewPanel } from './sql-preview';
 import { useDatabasePreview } from './use-database-preview';
 
@@ -34,17 +35,24 @@ function DropForm({ connection, database, onOpenChange, onChanged }: Props) {
     const [dropping, setDropping] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const confirmId = useId();
+    const reasonId = useId();
+    const inFlight = useRef(false);
     const {
         preview,
         error: previewError,
         pending,
+        ready,
     } = useDatabasePreview(connection.id, { action: 'drop', name: database });
 
-    const blocked = (preview?.blockers.length ?? 0) > 0;
-    const canDrop = confirm === database && !blocked && !dropping;
+    const canDrop = confirm === database && ready && !dropping;
+    const reason =
+        previewReason(previewError, preview?.blockers) ||
+        (pending ? 'Waiting for the preview' : '') ||
+        (confirm !== database ? 'Type the database name to confirm' : '');
 
     const submit = () => {
-        if (!canDrop) return;
+        if (!canDrop || inFlight.current) return;
+        inFlight.current = true;
         setDropping(true);
         setError(null);
         databasesApi
@@ -55,6 +63,7 @@ function DropForm({ connection, database, onOpenChange, onChanged }: Props) {
             })
             .catch((e: unknown) => {
                 setError(actionMessage(e, "Couldn't drop the database."));
+                inFlight.current = false;
                 setDropping(false);
             });
     };
@@ -115,14 +124,7 @@ function DropForm({ connection, database, onOpenChange, onChanged }: Props) {
                             className="h-8 bg-background font-mono"
                         />
                     </div>
-                    {error && (
-                        <p
-                            role="alert"
-                            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm whitespace-pre-wrap text-destructive"
-                        >
-                            {error}
-                        </p>
-                    )}
+                    {error && <ActionError>{error}</ActionError>}
                     <DialogFooter>
                         <Button
                             type="button"
@@ -131,10 +133,12 @@ function DropForm({ connection, database, onOpenChange, onChanged }: Props) {
                         >
                             Cancel
                         </Button>
+                        <ConfirmReason id={reasonId} text={reason} />
                         <Button
                             type="submit"
                             variant="destructive"
                             disabled={!canDrop}
+                            aria-describedby={reasonId}
                         >
                             {dropping ? 'Dropping…' : 'Drop database'}
                         </Button>

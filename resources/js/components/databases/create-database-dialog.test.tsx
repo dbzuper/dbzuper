@@ -199,7 +199,7 @@ describe('CreateDatabaseDialog', () => {
         await screen.findByLabelText('Character set');
         typeName('shop');
         expect(
-            await screen.findByText('That database already exists'),
+            (await screen.findAllByText('That database already exists'))[0],
         ).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
     });
@@ -219,5 +219,55 @@ describe('CreateDatabaseDialog', () => {
             'A rename of this database is running',
         );
         expect(onCreated).not.toHaveBeenCalled();
+    });
+
+    it('retries a failed options fetch and then shows the pickers', async () => {
+        vi.mocked(databasesApi.options).mockRejectedValueOnce(
+            new ApiError(500, { message: 'Options broke' }),
+        );
+        show();
+        expect(await screen.findByText('Options broke')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        expect(
+            await screen.findByLabelText('Character set'),
+        ).toBeInTheDocument();
+        expect(screen.queryByText('Options broke')).toBeNull();
+        expect(databasesApi.options).toHaveBeenCalledTimes(2);
+    });
+
+    it('still creates by name alone when the options failed', async () => {
+        vi.mocked(databasesApi.options).mockRejectedValue(
+            new ApiError(500, { message: 'Options broke' }),
+        );
+        const create = vi
+            .spyOn(databasesApi, 'create')
+            .mockResolvedValue({ name: 'x' });
+        show();
+        await screen.findByText('Options broke');
+        typeName('x');
+        await screen.findByText(/CREATE DATABASE `x`/);
+        expect(databasesApi.preview).toHaveBeenCalledWith(
+            5,
+            { action: 'create', name: 'x' },
+            expect.anything(),
+        );
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() =>
+            expect(create).toHaveBeenCalledWith(5, { name: 'x' }),
+        );
+    });
+
+    it('creates once on a double submit', async () => {
+        const create = vi
+            .spyOn(databasesApi, 'create')
+            .mockReturnValue(new Promise(() => {}));
+        show();
+        await screen.findByLabelText('Character set');
+        typeName('shop');
+        await screen.findByText(/CREATE DATABASE `shop`/);
+        const form = nameInput().closest('form')!;
+        fireEvent.submit(form);
+        fireEvent.submit(form);
+        expect(create).toHaveBeenCalledTimes(1);
     });
 });

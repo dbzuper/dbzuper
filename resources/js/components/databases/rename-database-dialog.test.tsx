@@ -86,7 +86,7 @@ describe('RenameDatabaseDialog', () => {
         show();
         typeNewName('b');
         expect(
-            await screen.findByText('A backup of a is running'),
+            (await screen.findAllByText('A backup of a is running'))[0],
         ).toBeInTheDocument();
         expect(screen.getByText('Views are recreated')).toBeInTheDocument();
         expect(renameButton()).toBeDisabled();

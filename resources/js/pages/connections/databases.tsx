@@ -8,7 +8,6 @@ import { DatabaseRowMenu } from '@/components/databases/database-row-menu';
 import { DropDatabaseDialog } from '@/components/databases/drop-database-dialog';
 import { InterruptedRenames } from '@/components/databases/interrupted-renames';
 import { RenameDatabaseDialog } from '@/components/databases/rename-database-dialog';
-import { READ_ONLY_REASON } from '@/components/transfers/transfers-menu';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -31,6 +30,7 @@ import {
     formatConnectionTarget,
     shortVersion,
 } from '@/lib/format';
+import { READ_ONLY_REASON } from '@/lib/read-only';
 import { prefetchWorkspace } from '@/lib/prefetch-workspace';
 import { dbErrorFrom } from '@/lib/workspace-api';
 import { cn } from '@/lib/utils';

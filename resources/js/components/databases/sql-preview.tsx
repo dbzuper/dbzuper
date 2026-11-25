@@ -12,6 +12,7 @@ export function SqlPreview({
     label?: string;
 }) {
     const [copied, setCopied] = useState(false);
+    const [failed, setFailed] = useState(false);
     const text = Array.isArray(sql) ? sql.map((s) => `${s};`).join('\n') : sql;
 
     const copy = () => {
@@ -22,7 +23,9 @@ export function SqlPreview({
                 setTimeout(() => setCopied(false), 1500);
             })
             .catch(() => {
-                // No clipboard here: the text stays selectable.
+                // No clipboard here: say so, and the text stays selectable.
+                setFailed(true);
+                setTimeout(() => setFailed(false), 2500);
             });
     };
 
@@ -44,7 +47,7 @@ export function SqlPreview({
                     ) : (
                         <Copy className="size-3" aria-hidden />
                     )}
-                    {copied ? 'Copied' : 'Copy'}
+                    {copied ? 'Copied' : failed ? "Couldn't copy" : 'Copy'}
                 </Button>
             </div>
             <pre
@@ -70,7 +73,11 @@ export function PreviewPanel({
 }) {
     return (
         <div className="grid gap-3" aria-busy={pending}>
-            {error && <p className="text-xs text-destructive">{error}</p>}
+            {error && (
+                <p role="alert" className="text-xs text-destructive">
+                    {error}
+                </p>
+            )}
             {preview && preview.blockers.length > 0 && (
                 <ul className="grid gap-1 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm">
                     {preview.blockers.map((b) => (
