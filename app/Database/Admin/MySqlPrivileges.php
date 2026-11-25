@@ -10,8 +10,8 @@ use Throwable;
  *
  * Read from SHOW GRANTS (with the active roles), so global, database-level (including wildcard patterns) and
  * dynamic privileges count, as do MySQL partial revokes. Table- and routine-level grants are ignored: the move
- * needs database-level rights. Best effort: when the grants can't be read, nothing is reported and the database's
- * own error stops the rename instead.
+ * needs database-level rights. When the grants can't be read the rename is blocked: a privilege found missing
+ * halfway through would leave objects that can't be recreated.
  */
 final class MySqlPrivileges
 {
@@ -24,6 +24,8 @@ final class MySqlPrivileges
         'functions' => ['CREATE ROUTINE', 'ALTER ROUTINE'],
         'events' => ['EVENT'],
     ];
+
+    public const UNREADABLE = "Couldn't read this login's privileges, so the rename can't check it's safe.";
 
     private const KIND_LABEL = [
         'tables' => 'table', 'views' => 'view', 'triggers' => 'trigger',
@@ -41,7 +43,7 @@ final class MySqlPrivileges
         try {
             $grants = self::grants($db);
         } catch (Throwable) {
-            return [];
+            return [self::UNREADABLE];
         }
         $mariadb = str_contains((string) $db->selectOne('SELECT VERSION() AS v')->v, 'MariaDB');
         $folds = (int) $db->selectOne('SELECT @@lower_case_table_names AS l')->l !== 0;

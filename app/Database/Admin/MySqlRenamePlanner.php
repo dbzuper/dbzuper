@@ -77,9 +77,9 @@ final class MySqlRenamePlanner
             if ($result->changed) {
                 $rewritten[] = $label;
             }
-            if ($item['kind'] === 'view' && ! $result->changed && $result->ambiguous !== []) {
-                // Kept as written, the view would still read from the old database, so creating it in the new one
-                // fails once the tables have moved.
+            if ($item['kind'] === 'view' && $result->ambiguous !== []) {
+                // The part left as written would still read from the old database, so creating the view in the new
+                // one fails once the tables have moved.
                 $blockers[] = "View {$item['name']} can't be moved: its definition uses {$old} in a way that can't be rewritten safely ("
                     .implode(', ', $result->ambiguous).')';
             } elseif ($result->ambiguous !== []) {
@@ -100,6 +100,11 @@ final class MySqlRenamePlanner
             'events' => array_column($objects['events'], 'name'),
         ];
         $blockers = array_merge($blockers, MySqlPrivileges::missing($db, $old, $new, $byKind, $definers));
+        $unsafe = $this->binlogUnsafeFunctions($db, $old);
+        if ($unsafe !== []) {
+            $blockers[] = "Binary logging is on, so these functions can't be recreated: they aren't declared DETERMINISTIC, NO SQL or READS SQL DATA (or set log_bin_trust_function_creators): "
+                .implode(', ', $unsafe);
+        }
 
         $warnings = $this->grantWarnings($db, $old);
         if ($rewritten !== []) {
@@ -229,6 +234,24 @@ final class MySqlRenamePlanner
         );
 
         return ['tables' => $tables, 'views' => $views, 'triggers' => $triggers, 'routines' => $routines, 'events' => $events, 'packages' => $packages];
+    }
+
+    /**
+     * Functions that binary logging won't let anyone, root included, create (error 1418) unless
+     * log_bin_trust_function_creators is set: the move would drop them and fail to recreate them.
+     *
+     * @return list<string>
+     */
+    private function binlogUnsafeFunctions(Connection $db, string $database): array
+    {
+        $row = $db->selectOne('SELECT @@log_bin AS b, @@log_bin_trust_function_creators AS t');
+        if ((int) $row->b === 0 || (int) $row->t !== 0) {
+            return [];
+        }
+
+        return array_column($this->rows($db, "SELECT ROUTINE_SCHEMA AS s, ROUTINE_NAME AS n FROM information_schema.ROUTINES
+            WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = 'FUNCTION' AND IS_DETERMINISTIC = 'NO' AND SQL_DATA_ACCESS NOT IN ('NO SQL', 'READS SQL DATA')
+            ORDER BY ROUTINE_NAME", $database), 'n');
     }
 
     /**
