@@ -129,3 +129,36 @@ it('advances updated_at after each step', function () {
     (new RenameRunner)->run($db, $plan, $record);
     expect($record->fresh()->updated_at->gt($mid))->toBeTrue();
 });
+
+it('runs a step check before its SQL and fails the step when the check throws', function () {
+    $db = runnerDb();
+    $record = runnerRecord();
+    $plan = new RenamePlan(steps: [
+        new RenameStep('one', ["insert into log values ('1')"], ["insert into log values ('u1')"]),
+        new RenameStep('two', ["insert into log values ('2')"], ["insert into log values ('u2')"], function (Connection $c) {
+            $c->statement("insert into log values ('checked')");
+            throw new RuntimeException('not empty');
+        }),
+    ]);
+
+    try {
+        (new RenameRunner)->run($db, $plan, $record);
+        $this->fail('expected RenameFailed');
+    } catch (RenameFailed $e) {
+        expect($e->step)->toBe(2)->and($e->failure)->toBe('not empty')->and($e->undone)->toBeTrue();
+    }
+
+    expect(runnerLog($db))->toBe(['1', 'checked', 'u1']);
+});
+
+it('runs a step whose check passes', function () {
+    $db = runnerDb();
+    $record = runnerRecord();
+    $plan = new RenamePlan(steps: [
+        new RenameStep('one', ["insert into log values ('1')"], [], fn (Connection $c) => null),
+    ]);
+
+    (new RenameRunner)->run($db, $plan, $record);
+
+    expect(runnerLog($db))->toBe(['1']);
+});

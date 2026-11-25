@@ -21,6 +21,9 @@ class RenameRunner
         foreach ($plan->steps as $index => $step) {
             $number = $index + 1;
             try {
+                if ($step->check !== null) {
+                    ($step->check)($db);
+                }
                 foreach ($step->sql as $sql) {
                     $db->statement($sql);
                 }
