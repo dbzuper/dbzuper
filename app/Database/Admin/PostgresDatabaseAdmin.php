@@ -57,6 +57,12 @@ class PostgresDatabaseAdmin implements DatabaseAdmin
         return (int) $db->selectOne('SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname = ? AND pid <> pg_backend_pid()', [$name])->n;
     }
 
+    /** A rename is one statement, so only whether the database exists matters. */
+    public function contents(Connection $db, string $name): ?array
+    {
+        return $this->databaseDefaults($db, $name) === null ? null : [];
+    }
+
     public function planRename(Connection $db, string $old, string $new): RenamePlan
     {
         $blockers = [];

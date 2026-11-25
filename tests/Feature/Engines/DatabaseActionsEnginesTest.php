@@ -1,5 +1,9 @@
 <?php
 
+use App\Database\Admin\DatabaseActions;
+use App\Database\Admin\DatabaseDataMover;
+use App\Database\Admin\RenamePlan;
+use App\Database\Admin\RenameRunner;
 use App\Enums\DatabaseRenameStatus;
 use App\Enums\TransferDirection;
 use App\Enums\TransferMethod;
@@ -10,6 +14,7 @@ use App\Models\QueryHistoryEntry;
 use App\Models\SavedConnection;
 use App\Models\User;
 use App\Transfers\TransferStarter;
+use Illuminate\Database\Connection;
 use Tests\Support\Engines;
 
 const ACT_DB = 'dbzuper_test_act';
@@ -309,4 +314,66 @@ it('records a failed drop in history as an error', function () {
     $entry = QueryHistoryEntry::query()->where('connection_id', $server->id)->where('database', ACT_DB)->sole();
     expect($entry->status)->toBe('error')
         ->and($entry->error)->toContain(ACT_DB);
+});
+
+it('lists what each database holds for a rename that needs attention', function (string $engine) {
+    $server = actStart($engine);
+    actFixture($engine);
+    DatabaseRename::create([
+        'saved_connection_id' => $server->id, 'user_id' => $server->user_id,
+        'old_name' => ACT_DB, 'new_name' => ACT_NEW, 'status' => DatabaseRenameStatus::UndoFailed, 'step' => 4,
+    ]);
+
+    $renames = $this->actingAs($server->user)->getJson('/api/c/'.$server->id.'/databases')->assertOk()->json('renames');
+
+    expect($renames)->toHaveCount(1)
+        ->and($renames[0]['contents'])->toBe([
+            ['name' => ACT_DB, 'exists' => true, 'objects' => $engine === 'pgsql' ? [] : ['tables' => ['customers', 'orders'], 'views' => ['v_orders']]],
+            ['name' => ACT_NEW, 'exists' => false, 'objects' => []],
+        ]);
+})->with(['mysql', 'mariadb', 'pgsql']);
+
+it('keeps a rename running past the time limit and a client that goes away', function () {
+    $server = actStart('pgsql');
+    actFixture('pgsql');
+    $seen = new ArrayObject;
+    $this->app->instance(RenameRunner::class, new class($seen) extends RenameRunner
+    {
+        public function __construct(private ArrayObject $seen) {}
+
+        public function run(Connection $db, RenamePlan $plan, DatabaseRename $record): void
+        {
+            $this->seen['abort'] = ignore_user_abort();
+            $this->seen['limit'] = ini_get('max_execution_time');
+            parent::run($db, $plan, $record);
+        }
+    });
+    $before = ignore_user_abort(false);
+    set_time_limit(300);
+
+    try {
+        $this->actingAs($server->user)->postJson('/api/c/'.$server->id.'/databases/'.ACT_DB.'/rename', ['new_name' => ACT_NEW])->assertOk();
+        expect($seen['abort'])->toBe(1)
+            ->and($seen['limit'])->toBe('0')
+            ->and(ignore_user_abort())->toBe(0);
+    } finally {
+        set_time_limit(0);
+        ignore_user_abort((bool) $before);
+    }
+});
+
+it('warns when the rename succeeded but DBZuper data did not move, and when a drop could not forget it', function () {
+    $server = actStart('pgsql');
+    actFixture('pgsql');
+    $mover = $this->mock(DatabaseDataMover::class);
+    $mover->shouldReceive('move')->once()->andThrow(new RuntimeException('app database is gone'));
+    $mover->shouldReceive('forget')->once()->andThrow(new RuntimeException('app database is gone'));
+
+    $this->actingAs($server->user)->postJson('/api/c/'.$server->id.'/databases/'.ACT_DB.'/rename', ['new_name' => ACT_NEW])
+        ->assertOk()->assertJsonPath('warning', DatabaseActions::RENAME_DATA_WARNING);
+    expect(actExists('pgsql', ACT_NEW))->toBeTrue();
+
+    $this->deleteJson('/api/c/'.$server->id.'/databases/'.ACT_NEW, ['confirm' => ACT_NEW])
+        ->assertOk()->assertJsonPath('warning', DatabaseActions::DROP_DATA_WARNING);
+    expect(actExists('pgsql', ACT_NEW))->toBeFalse();
 });

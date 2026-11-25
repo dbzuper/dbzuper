@@ -36,6 +36,15 @@ interface DatabaseAdmin
     /** Sessions other than the caller's that currently use the database. */
     public function otherSessions(Connection $db, string $name): int;
 
+    /**
+     * The objects in a database by kind (tables, views, triggers, procedures, functions, events), for telling the
+     * user what is where after a failed rename.
+     *
+     * @return array<string, list<string>>|null null when the database does not exist; empty when the engine
+     *                                          doesn't list objects
+     */
+    public function contents(Connection $db, string $name): ?array;
+
     /** What renaming the database would involve; $db is a connection that is not using $old. */
     public function planRename(Connection $db, string $old, string $new): RenamePlan;
 }

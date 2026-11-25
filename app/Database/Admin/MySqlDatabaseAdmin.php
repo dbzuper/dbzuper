@@ -89,7 +89,17 @@ class MySqlDatabaseAdmin implements DatabaseAdmin
 
     public function planRename(Connection $db, string $old, string $new): RenamePlan
     {
-        return (new MySqlRenamePlanner($this, $this->driver->name()->value))->plan($db, $old, $new);
+        return $this->planner()->plan($db, $old, $new);
+    }
+
+    public function contents(Connection $db, string $name): ?array
+    {
+        return $this->planner()->contents($db, $name);
+    }
+
+    private function planner(): MySqlRenamePlanner
+    {
+        return new MySqlRenamePlanner($this, $this->driver->name()->value);
     }
 
     private function charsetClause(?string $charset, ?string $collation): string

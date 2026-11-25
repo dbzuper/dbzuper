@@ -436,6 +436,30 @@ final class MySqlRenamePlanner
     }
 
     /**
+     * Every object in $database by kind, or null when it doesn't exist.
+     *
+     * @return array<string, list<string>>|null
+     */
+    public function contents(Connection $db, string $database): ?array
+    {
+        if ($this->admin->databaseDefaults($db, $database) === null) {
+            return null;
+        }
+        $objects = $this->objects($db, $database);
+        $routines = fn (string $type) => array_column(array_values(array_filter($objects['routines'], fn ($r) => $r['type'] === $type)), 'name');
+
+        return array_filter([
+            'tables' => $objects['tables'],
+            'views' => $objects['views'],
+            'triggers' => array_column($objects['triggers'], 'name'),
+            'procedures' => $routines('PROCEDURE'),
+            'functions' => $routines('FUNCTION'),
+            'events' => array_column($objects['events'], 'name'),
+            'packages' => $objects['packages'],
+        ], fn (array $names) => $names !== []);
+    }
+
+    /**
      * What is still in $database, by kind label.
      *
      * @return list<array{string, list<string>}>

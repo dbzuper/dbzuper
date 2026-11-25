@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -13,11 +14,13 @@ import { Label } from '@/components/ui/label';
 import {
     actionMessage,
     databasesApi,
+    definitionsLabel,
     renameFailureFrom,
 } from '@/lib/databases-api';
 import type { DatabasePreview, RenameFailure } from '@/lib/databases-api';
 import type { ConnectionSummary } from '@/types/connection';
 import { ActionError, ConfirmReason, previewReason } from './action-ui';
+import { DatabaseContentsList } from './database-contents';
 import { PreviewPanel, SqlPreview } from './sql-preview';
 import { useDatabasePreview } from './use-database-preview';
 
@@ -81,7 +84,8 @@ function RenameForm({ connection, database, onOpenChange, onChanged }: Props) {
         setFailure(null);
         databasesApi
             .rename(connection.id, database, trimmed)
-            .then(() => {
+            .then((result) => {
+                if (result.warning) toast.warning(result.warning);
                 onOpenChange(false);
                 onChanged();
             })
@@ -217,10 +221,13 @@ function FailureNote({ failure }: { failure: RenameFailure }) {
                     {failure.undo_failure}
                 </p>
             )}
+            {!failure.undone && (
+                <DatabaseContentsList contents={failure.contents} />
+            )}
             {failure.definitions_sql && (
                 <SqlPreview
                     sql={failure.definitions_sql}
-                    label="Definitions to recreate"
+                    label={definitionsLabel(failure.definitions_database)}
                 />
             )}
         </div>

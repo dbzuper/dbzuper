@@ -1,9 +1,26 @@
 import { TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { actionMessage, databasesApi } from '@/lib/databases-api';
+import {
+    actionMessage,
+    databasesApi,
+    definitionsLabel,
+} from '@/lib/databases-api';
 import type { RenameProblem } from '@/lib/databases-api';
+import { DatabaseContentsList } from './database-contents';
 import { SqlPreview } from './sql-preview';
+
+/** `step` is the last step that completed. */
+function completedSteps(step: number | null): string {
+    if (step === null || step < 1) return 'No step had completed';
+    return step === 1 ? 'Completed step 1' : `Completed steps 1–${step}`;
+}
+
+/** The undo step that failed, as the runner wrote it into the error ("undo of step K (label) failed"). */
+function failedUndo(error: string | null): string | null {
+    const match = error?.match(/undo of step (\d+) \((.*?)\) failed/);
+    return match ? `step ${match[1]} (${match[2]})` : null;
+}
 
 /** Renames that stopped half way, with what to recreate by hand; each stays until dismissed. */
 export function InterruptedRenames({
@@ -75,9 +92,9 @@ function Problem({
                     </p>
                     <p className="text-muted-foreground">
                         {r.status === 'undo_failed'
-                            ? 'The undo failed'
-                            : 'It was interrupted'}
-                        {r.step !== null && ` (stopped at step ${r.step})`}.
+                            ? `The undo of ${failedUndo(r.error) ?? 'a step'} failed`
+                            : `It was interrupted. ${completedSteps(r.step)}`}
+                        .
                     </p>
                     {r.error && (
                         <p className="font-mono text-xs break-words whitespace-pre-wrap">
@@ -95,10 +112,11 @@ function Problem({
                     Dismiss
                 </Button>
             </div>
+            <DatabaseContentsList contents={r.contents} />
             {r.definitions_sql && (
                 <SqlPreview
                     sql={r.definitions_sql}
-                    label="Definitions to recreate"
+                    label={definitionsLabel(r.definitions_database)}
                 />
             )}
             {error && (

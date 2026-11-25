@@ -143,8 +143,15 @@ it('drops a database only when the name is typed to confirm', function () {
     $this->deleteJson($url, [])->assertUnprocessable()
         ->assertJsonValidationErrors(['confirm' => 'Type the database name to confirm']);
 
-    $this->actions->shouldReceive('drop')->once()->withArgs(fn ($s, $u, $name) => $name === 'shop');
-    $this->deleteJson($url, ['confirm' => 'shop'])->assertOk()->assertExactJson(['name' => 'shop']);
+    $this->actions->shouldReceive('drop')->once()->withArgs(fn ($s, $u, $name) => $name === 'shop')->andReturn(null);
+    $this->deleteJson($url, ['confirm' => 'shop'])->assertOk()->assertExactJson(['name' => 'shop', 'warning' => null]);
+});
+
+it('passes on a drop warning about DBZuper data', function () {
+    $this->actions->shouldReceive('drop')->once()->andReturn(DatabaseActions::DROP_DATA_WARNING);
+
+    $this->actingAs($this->user)->deleteJson('/api/c/'.$this->server->id.'/databases/shop', ['confirm' => 'shop'])
+        ->assertOk()->assertExactJson(['name' => 'shop', 'warning' => DatabaseActions::DROP_DATA_WARNING]);
 });
 
 it('keeps spaces in names exactly as typed', function () {
@@ -168,10 +175,21 @@ it('renames a database', function () {
         'old_name' => 'shop', 'new_name' => 'shop_v2', 'status' => DatabaseRenameStatus::Done,
     ]);
     $this->actions->shouldReceive('rename')->once()
-        ->withArgs(fn ($s, $u, $old, $new) => $old === 'shop' && $new === 'shop_v2')->andReturn($record);
+        ->withArgs(fn ($s, $u, $old, $new) => $old === 'shop' && $new === 'shop_v2')->andReturn(['rename' => $record, 'warning' => null]);
 
     $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/databases/shop/rename', ['new_name' => 'shop_v2'])
-        ->assertOk()->assertExactJson(['name' => 'shop_v2', 'rename_id' => $record->id]);
+        ->assertOk()->assertExactJson(['name' => 'shop_v2', 'rename_id' => $record->id, 'warning' => null]);
+});
+
+it('passes on a rename warning about DBZuper data', function () {
+    $record = DatabaseRename::create([
+        'saved_connection_id' => $this->server->id, 'user_id' => $this->user->id,
+        'old_name' => 'shop', 'new_name' => 'shop_v2', 'status' => DatabaseRenameStatus::Done,
+    ]);
+    $this->actions->shouldReceive('rename')->once()->andReturn(['rename' => $record, 'warning' => DatabaseActions::RENAME_DATA_WARNING]);
+
+    $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/databases/shop/rename', ['new_name' => 'shop_v2'])
+        ->assertOk()->assertJsonPath('warning', DatabaseActions::RENAME_DATA_WARNING);
 });
 
 it('rejects renaming a database to its own name', function () {
@@ -191,7 +209,42 @@ it('reports a failed rename with its step and whether it was undone', function (
             'undone' => true,
             'rename_id' => 77,
             'definitions_sql' => null,
+            'definitions_database' => null,
+            'contents' => null,
         ]);
+});
+
+it('says what is in each database when the undo of a rename failed', function () {
+    $record = DatabaseRename::create([
+        'saved_connection_id' => $this->server->id, 'user_id' => $this->user->id,
+        'old_name' => 'shop', 'new_name' => 'shop_v2', 'status' => DatabaseRenameStatus::UndoFailed,
+        'definitions' => [['kind' => 'view', 'name' => 'v', 'sql' => 'CREATE VIEW `shop`.`v` AS SELECT 1']],
+    ]);
+    $this->actions->shouldReceive('rename')->once()->andThrow(new RenameFailed(6, 'Create view shop_v2.v', 'boom', false, 4, 'gone', renameId: $record->id));
+    $this->actions->shouldReceive('contents')->once()->withArgs(fn ($s, $names) => $names === ['shop', 'shop_v2'])->andReturn([
+        'shop' => ['exists' => true, 'objects' => ['views' => ['v']]],
+        'shop_v2' => ['exists' => true, 'objects' => ['tables' => ['orders', 'customers']]],
+    ]);
+
+    $response = $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/databases/shop/rename', ['new_name' => 'shop_v2'])
+        ->assertUnprocessable()
+        ->assertJson([
+            'undone' => false,
+            'definitions_database' => 'shop',
+            'contents' => [
+                ['name' => 'shop', 'exists' => true, 'objects' => ['views' => ['v']]],
+                ['name' => 'shop_v2', 'exists' => true, 'objects' => ['tables' => ['orders', 'customers']]],
+            ],
+        ]);
+    expect($response->json('definitions_sql'))->toStartWith('-- Recreates shop and its objects as they were before the rename.');
+});
+
+it('still reports a failed undo when the databases cannot be read', function () {
+    $this->actions->shouldReceive('rename')->once()->andThrow(new RenameFailed(6, 'x', 'boom', false, 4, 'gone'));
+    $this->actions->shouldReceive('contents')->once()->andReturn(null);
+
+    $this->actingAs($this->user)->postJson('/api/c/'.$this->server->id.'/databases/shop/rename', ['new_name' => 'shop_v2'])
+        ->assertUnprocessable()->assertJson(['undone' => false, 'contents' => null, 'definitions_database' => 'shop']);
 });
 
 it('trims input on other routes below a databases path', function () {
@@ -237,13 +290,28 @@ describe('renames needing attention', function () {
         ($this->rename)(['status' => DatabaseRenameStatus::Failed]);
         ($this->rename)(['status' => DatabaseRenameStatus::Done]);
         ($this->rename)(['status' => DatabaseRenameStatus::UndoFailed, 'dismissed_at' => now()]);
+        $this->actions->shouldReceive('contents')->once()->withArgs(fn ($s, $names) => $names === ['shop', 'shop_v2'])->andReturn([
+            'shop' => ['exists' => true, 'objects' => ['views' => ['v']]],
+            'shop_v2' => ['exists' => false, 'objects' => []],
+        ]);
 
         $renames = $this->actingAs($this->user)->getJson('/api/c/'.$this->server->id.'/databases')->assertOk()->json('renames');
 
         expect($renames)->toHaveCount(2)
             ->and(collect($renames)->pluck('status', 'id')->all())->toBe([$interrupted->id => 'interrupted', $undoFailed->id => 'undo_failed'])
             ->and($renames[1])->toMatchArray(['old_name' => 'shop', 'new_name' => 'shop_v2', 'step' => 3, 'error' => 'Step 4 failed'])
-            ->and($renames[1]['definitions_sql'])->toContain('CREATE VIEW `v` AS SELECT 1');
+            ->and($renames[1]['definitions_sql'])->toContain('CREATE VIEW `v` AS SELECT 1')
+            ->and($renames[1]['definitions_database'])->toBe('shop')
+            ->and($renames[1]['contents'])->toBe([
+                ['name' => 'shop', 'exists' => true, 'objects' => ['views' => ['v']]],
+                ['name' => 'shop_v2', 'exists' => false, 'objects' => []],
+            ]);
+    });
+
+    it('does not read the server when no rename needs attention', function () {
+        $this->actions->shouldNotReceive('contents');
+
+        $this->actingAs($this->user)->getJson('/api/c/'.$this->server->id.'/databases')->assertOk()->assertJsonPath('renames', []);
     });
 
     it('dismisses a rename', function () {

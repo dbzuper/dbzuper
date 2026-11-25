@@ -1,5 +1,6 @@
 import { TriangleAlert } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -57,7 +58,8 @@ function DropForm({ connection, database, onOpenChange, onChanged }: Props) {
         setError(null);
         databasesApi
             .drop(connection.id, database, confirm)
-            .then(() => {
+            .then((result) => {
+                if (result.warning) toast.warning(result.warning);
                 onOpenChange(false);
                 onChanged();
             })

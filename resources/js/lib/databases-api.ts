@@ -29,6 +29,17 @@ export type RenameProblem = {
     error: string | null;
     /** The views, triggers and routines to recreate by hand, when the rename left them undone. */
     definitions_sql: string | null;
+    /** The database the definitions recreate their objects in (the old name). */
+    definitions_database: string;
+    /** What each of the two databases holds now; null when the server couldn't be read. */
+    contents: DatabaseContents[] | null;
+};
+
+/** What one database holds after a rename stopped; objects by kind (empty on PostgreSQL, which only says if it exists). */
+export type DatabaseContents = {
+    name: string;
+    exists: boolean;
+    objects: Partial<Record<string, string[]>>;
 };
 
 export type CharsetInfo = {
@@ -77,6 +88,10 @@ export type RenameFailure = {
     undo_failure: string | null;
     rename_id: number | null;
     definitions_sql: string | null;
+    /** Set when the undo failed: the database the definitions recreate their objects in. */
+    definitions_database: string | null;
+    /** Set when the undo failed: what each database holds now (null when it couldn't be read). */
+    contents: DatabaseContents[] | null;
 };
 
 /** The failed-rename details in an error, or null when it is some other error. */
@@ -87,6 +102,13 @@ export function renameFailureFrom(e: unknown): RenameFailure | null {
     return typeof body.step === 'number' && typeof body.undone === 'boolean'
         ? (body as RenameFailure)
         : null;
+}
+
+/** The label of a rename's definitions to copy, naming the database they recreate objects in. */
+export function definitionsLabel(database: string | null): string {
+    return database === null
+        ? 'Definitions to recreate'
+        : `Definitions to recreate in ${database}`;
 }
 
 /** The most useful line of an API error: a database error, a field error, or the server's message. */
@@ -140,15 +162,18 @@ export const databasesApi = {
             body: input,
         }),
     rename: (connectionId: number, name: string, newName: string) =>
-        apiFetch<{ name: string; rename_id: number }>(
+        apiFetch<{ name: string; rename_id: number; warning: string | null }>(
             `${one(connectionId, name)}/rename`,
             { method: 'POST', body: { new_name: newName } },
         ),
     drop: (connectionId: number, name: string, confirm: string) =>
-        apiFetch<{ name: string }>(one(connectionId, name), {
-            method: 'DELETE',
-            body: { confirm },
-        }),
+        apiFetch<{ name: string; warning: string | null }>(
+            one(connectionId, name),
+            {
+                method: 'DELETE',
+                body: { confirm },
+            },
+        ),
     collation: (
         connectionId: number,
         name: string,

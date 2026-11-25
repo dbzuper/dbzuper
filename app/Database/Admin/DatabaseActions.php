@@ -43,6 +43,10 @@ class DatabaseActions
 
     public const RESTORE_RUNNING = 'A restore of this database is already running';
 
+    public const RENAME_DATA_WARNING = 'The database was renamed, but DBZuper couldn\'t move its saved layout, pins and history to the new name.';
+
+    public const DROP_DATA_WARNING = 'The database was dropped, but DBZuper couldn\'t clear its saved layout and pins for it.';
+
     public function __construct(
         private readonly ConnectionFactory $factory,
         private readonly DriverRegistry $drivers,
@@ -213,8 +217,12 @@ class DatabaseActions
         }, [$name]);
     }
 
-    /** @throws DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException */
-    public function drop(SavedConnection $server, User $user, string $name): void
+    /**
+     * @return string|null a warning when DBZuper's own data about the database couldn't be cleared
+     *
+     * @throws DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException
+     */
+    public function drop(SavedConnection $server, User $user, string $name): ?string
     {
         $this->assertExisting($this->drivers->for($server->driver), $name);
         // Only checks: a rename or backup starting between this and the DROP isn't excluded (a residual window,
@@ -235,7 +243,11 @@ class DatabaseActions
             $this->mover->forget($server, $name);
         } catch (Throwable $e) {
             report($e);
+
+            return self::DROP_DATA_WARNING;
         }
+
+        return null;
     }
 
     /** @throws DatabaseOperationFailed|DatabaseActionConflict|ValidationException */
@@ -254,9 +266,11 @@ class DatabaseActions
     /**
      * Re-plans the rename, refuses it on any blocker, and runs it with a journal row that locks both names.
      *
+     * @return array{rename: DatabaseRename, warning: string|null} the warning says DBZuper's own data didn't move
+     *
      * @throws RenameFailed|DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException
      */
-    public function rename(SavedConnection $server, User $user, string $old, string $new): DatabaseRename
+    public function rename(SavedConnection $server, User $user, string $old, string $new): array
     {
         $this->assertRenameNames($this->drivers->for($server->driver), $old, $new);
 
@@ -279,6 +293,10 @@ class DatabaseActions
             ]));
 
             $started = hrtime(true);
+            // Stopping half way leaves the database split between two names, so neither a client that goes away nor
+            // PHP's time limit may end the run.
+            $ignoringAbort = ignore_user_abort(true);
+            set_time_limit(0);
             try {
                 $this->runner->run($db, $plan, $record);
             } catch (RenameFailed $e) {
@@ -286,6 +304,8 @@ class DatabaseActions
                 $this->history->recordAdmin($server->forDatabase($old), "-- Rename database: {$old} → {$new}", $ran, $record->error ?? $e->getMessage(), self::since($started));
 
                 throw $e->forRename($record->id);
+            } finally {
+                ignore_user_abort((bool) $ignoringAbort);
             }
             $this->history->recordAdmin($server->forDatabase($new), "-- Rename database: {$old} → {$new}", $plan->sql(), null, self::since($started));
 
@@ -296,9 +316,37 @@ class DatabaseActions
             $this->mover->move($server, $old, $new);
         } catch (Throwable $e) {
             report($e);
+
+            return ['rename' => $record, 'warning' => self::RENAME_DATA_WARNING];
         }
 
-        return $record;
+        return ['rename' => $record, 'warning' => null];
+    }
+
+    /**
+     * What each of $names holds now, read best effort over a maintenance database: for each name, whether it exists
+     * and its objects by kind (PostgreSQL only says whether it exists). Null when the server can't be read.
+     *
+     * @param  list<string>  $names
+     * @return array<string, array{exists: bool, objects: array<string, list<string>>}>|null
+     */
+    public function contents(SavedConnection $server, array $names): ?array
+    {
+        try {
+            return $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($names) {
+                $found = [];
+                foreach (array_values(array_unique($names)) as $name) {
+                    $objects = $admin->contents($db, $name);
+                    $found[$name] = ['exists' => $objects !== null, 'objects' => $objects ?? []];
+                }
+
+                return $found;
+            }, $names, (int) config('dbzuper.introspection_timeout'));
+        } catch (Throwable $e) {
+            report($e);
+
+            return null;
+        }
     }
 
     /**

@@ -6,6 +6,9 @@ import { ApiError } from '@/lib/http';
 import type { ConnectionSummary } from '@/types/connection';
 import { RenameDatabaseDialog } from './rename-database-dialog';
 
+const toastMock = vi.hoisted(() => ({ warning: vi.fn() }));
+vi.mock('sonner', () => ({ toast: toastMock }));
+
 const connection = {
     id: 5,
     ref: '5',
@@ -58,7 +61,10 @@ const renameButton = () => screen.getByRole('button', { name: 'Rename' });
 beforeEach(() => {
     vi.spyOn(databasesApi, 'preview').mockResolvedValue(preview());
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    vi.restoreAllMocks();
+    toastMock.warning.mockReset();
+});
 
 describe('RenameDatabaseDialog', () => {
     it('previews the trimmed new name with the inventory and steps', async () => {
@@ -95,7 +101,7 @@ describe('RenameDatabaseDialog', () => {
     it('renames and reloads on success', async () => {
         const rename = vi
             .spyOn(databasesApi, 'rename')
-            .mockResolvedValue({ name: 'b', rename_id: 1 });
+            .mockResolvedValue({ name: 'b', rename_id: 1, warning: null });
         const { onChanged, onOpenChange } = show();
         typeNewName(' b ');
         await screen.findByText('2 tables');
@@ -104,6 +110,24 @@ describe('RenameDatabaseDialog', () => {
         await waitFor(() => expect(onChanged).toHaveBeenCalled());
         expect(rename).toHaveBeenCalledWith(5, 'a', 'b');
         expect(onOpenChange).toHaveBeenCalledWith(false);
+        expect(toastMock.warning).not.toHaveBeenCalled();
+    });
+
+    it("warns when the rename worked but DBZuper's data didn't move", async () => {
+        vi.spyOn(databasesApi, 'rename').mockResolvedValue({
+            name: 'b',
+            rename_id: 1,
+            warning: "DBZuper couldn't move its saved layout",
+        });
+        const { onChanged } = show();
+        typeNewName('b');
+        await screen.findByText('2 tables');
+        await waitFor(() => expect(renameButton()).toBeEnabled());
+        fireEvent.click(renameButton());
+        await waitFor(() => expect(onChanged).toHaveBeenCalled());
+        expect(toastMock.warning).toHaveBeenCalledWith(
+            "DBZuper couldn't move its saved layout",
+        );
     });
 
     it('shows the failing step and that it was undone', async () => {
@@ -118,6 +142,8 @@ describe('RenameDatabaseDialog', () => {
                 undo_failure: null,
                 rename_id: 3,
                 definitions_sql: null,
+                definitions_database: null,
+                contents: null,
             }),
         );
         const { onOpenChange } = show();
@@ -131,6 +157,7 @@ describe('RenameDatabaseDialog', () => {
         expect(alert).toHaveTextContent('boom');
         expect(alert).toHaveTextContent('Undone');
         expect(alert).not.toHaveTextContent('Not undone');
+        expect(alert).not.toHaveTextContent('What is where');
         expect(onOpenChange).not.toHaveBeenCalledWith(false);
     });
 
@@ -146,6 +173,19 @@ describe('RenameDatabaseDialog', () => {
                 undo_failure: 'undo broke',
                 rename_id: 3,
                 definitions_sql: 'CREATE VIEW v AS SELECT 1;',
+                definitions_database: 'a',
+                contents: [
+                    {
+                        name: 'a',
+                        exists: true,
+                        objects: { views: ['v'], triggers: ['t'] },
+                    },
+                    {
+                        name: 'b',
+                        exists: true,
+                        objects: { tables: ['orders', 'customers'] },
+                    },
+                ],
             }),
         );
         show();
@@ -157,5 +197,38 @@ describe('RenameDatabaseDialog', () => {
         expect(alert).toHaveTextContent('Not undone');
         expect(alert).toHaveTextContent('undo broke');
         expect(alert).toHaveTextContent('CREATE VIEW v AS SELECT 1;');
+        expect(alert).toHaveTextContent('What is where now');
+        expect(alert).toHaveTextContent('Views: v');
+        expect(alert).toHaveTextContent('Triggers: t');
+        expect(alert).toHaveTextContent('Tables: orders, customers');
+        expect(
+            screen.getByText('Definitions to recreate in a'),
+        ).toBeInTheDocument();
+    });
+
+    it("says when what is where couldn't be read", async () => {
+        vi.spyOn(databasesApi, 'rename').mockRejectedValue(
+            new ApiError(422, {
+                message: 'm',
+                step: 4,
+                label: 'x',
+                failure: 'boom',
+                undone: false,
+                undo_failed_step: 3,
+                undo_failure: 'undo broke',
+                rename_id: 3,
+                definitions_sql: null,
+                definitions_database: 'a',
+                contents: null,
+            }),
+        );
+        show();
+        typeNewName('b');
+        await screen.findByText('2 tables');
+        await waitFor(() => expect(renameButton()).toBeEnabled());
+        fireEvent.click(renameButton());
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+            "couldn't read what each database holds",
+        );
     });
 });

@@ -6,6 +6,9 @@ import { ApiError } from '@/lib/http';
 import type { ConnectionSummary } from '@/types/connection';
 import { DropDatabaseDialog } from './drop-database-dialog';
 
+const toastMock = vi.hoisted(() => ({ warning: vi.fn() }));
+vi.mock('sonner', () => ({ toast: toastMock }));
+
 const connection = { id: 5, ref: '5', driver: 'mysql' } as ConnectionSummary;
 
 const preview = (over: Partial<DatabasePreview> = {}): DatabasePreview => ({
@@ -36,7 +39,10 @@ const dropButton = () => screen.getByRole('button', { name: 'Drop database' });
 beforeEach(() => {
     vi.spyOn(databasesApi, 'preview').mockResolvedValue(preview());
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    vi.restoreAllMocks();
+    toastMock.warning.mockReset();
+});
 
 describe('DropDatabaseDialog', () => {
     it('previews the drop and shows warnings', async () => {
@@ -82,7 +88,7 @@ describe('DropDatabaseDialog', () => {
     it('drops, closes and reloads', async () => {
         const drop = vi
             .spyOn(databasesApi, 'drop')
-            .mockResolvedValue({ name: 'shop' });
+            .mockResolvedValue({ name: 'shop', warning: null });
         const { onChanged, onOpenChange } = show();
         await screen.findByText(/DROP DATABASE/);
         fireEvent.change(confirmBox(), { target: { value: 'shop' } });
@@ -90,6 +96,22 @@ describe('DropDatabaseDialog', () => {
         await waitFor(() => expect(onChanged).toHaveBeenCalled());
         expect(drop).toHaveBeenCalledWith(5, 'shop', 'shop');
         expect(onOpenChange).toHaveBeenCalledWith(false);
+        expect(toastMock.warning).not.toHaveBeenCalled();
+    });
+
+    it("warns when DBZuper couldn't clear its own data", async () => {
+        vi.spyOn(databasesApi, 'drop').mockResolvedValue({
+            name: 'shop',
+            warning: "DBZuper couldn't clear its saved layout",
+        });
+        const { onChanged } = show();
+        await screen.findByText(/DROP DATABASE/);
+        fireEvent.change(confirmBox(), { target: { value: 'shop' } });
+        fireEvent.click(dropButton());
+        await waitFor(() => expect(onChanged).toHaveBeenCalled());
+        expect(toastMock.warning).toHaveBeenCalledWith(
+            "DBZuper couldn't clear its saved layout",
+        );
     });
 
     it('shows the failure and stays open', async () => {

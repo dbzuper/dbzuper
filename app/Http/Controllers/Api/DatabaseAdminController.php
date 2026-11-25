@@ -48,9 +48,10 @@ class DatabaseAdminController extends Controller
     {
         $new = (string) $request->validated('new_name');
         try {
-            $record = $this->actions->rename($connection, $this->user($request), $database, $new);
+            $result = $this->actions->rename($connection, $this->user($request), $database, $new);
         } catch (RenameFailed $e) {
             $record = $e->renameId === null ? null : DatabaseRename::query()->find($e->renameId);
+            $stranded = ! $e->undone;
 
             return response()->json([
                 'message' => $e->getMessage(),
@@ -61,11 +62,14 @@ class DatabaseAdminController extends Controller
                 'undo_failed_step' => $e->undoFailedStep,
                 'undo_failure' => $e->undoFailure,
                 'rename_id' => $e->renameId,
-                'definitions_sql' => $e->undone || $record === null ? null : self::definitionsSql($record),
+                'definitions_sql' => ! $stranded || $record === null ? null : self::definitionsSql($record),
+                // The database the definitions recreate their objects in.
+                'definitions_database' => $stranded ? $database : null,
+                'contents' => $stranded ? self::contentsList($this->actions->contents($connection, [$database, $new]), [$database, $new]) : null,
             ], 422);
         }
 
-        return response()->json(['name' => $new, 'rename_id' => $record->id]);
+        return response()->json(['name' => $new, 'rename_id' => $result['rename']->id, 'warning' => $result['warning']]);
     }
 
     public function collation(DatabaseActionRequest $request, SavedConnection $connection, string $database): JsonResponse
@@ -79,9 +83,9 @@ class DatabaseAdminController extends Controller
 
     public function destroy(DatabaseActionRequest $request, SavedConnection $connection, string $database): JsonResponse
     {
-        $this->actions->drop($connection, $this->user($request), $database);
+        $warning = $this->actions->drop($connection, $this->user($request), $database);
 
-        return response()->json(['name' => $database]);
+        return response()->json(['name' => $database, 'warning' => $warning]);
     }
 
     /** Hides an interrupted or undo-failed rename once the user has sorted it out; that also releases its lock. */
@@ -99,10 +103,26 @@ class DatabaseAdminController extends Controller
         return response()->noContent();
     }
 
-    /** The captured definitions of a rename as one SQL script to copy. */
+    /**
+     * What each of $names holds, in order, for the response; null when the server couldn't be read.
+     *
+     * @param  array<string, array{exists: bool, objects: array<string, list<string>>}>|null  $contents
+     * @param  list<string>  $names
+     * @return list<array{name: string, exists: bool, objects: array<string, list<string>>}>|null
+     */
+    public static function contentsList(?array $contents, array $names): ?array
+    {
+        if ($contents === null) {
+            return null;
+        }
+
+        return array_values(array_map(fn (string $name) => ['name' => $name, 'exists' => $contents[$name]['exists'] ?? false, 'objects' => $contents[$name]['objects'] ?? []], array_filter($names, fn (string $name) => isset($contents[$name]))));
+    }
+
+    /** The captured definitions of a rename as one SQL script to copy; they recreate everything in the old database. */
     public static function definitionsSql(DatabaseRename $rename): string
     {
-        $parts = [];
+        $parts = $rename->definitions ? ["-- Recreates {$rename->old_name} and its objects as they were before the rename."] : [];
         foreach ($rename->definitions ?? [] as $definition) {
             $parts[] = "-- {$definition['kind']} {$definition['name']}\n{$definition['sql']};";
         }
