@@ -105,3 +105,44 @@ it('treats a two-part name as ambiguous when a table named old is in scope', fun
     expect(rw('select shop.orders from x.shop'))
         ->toBe(['select shop.orders from x.shop', false, ['shop.orders', 'shop (used as a name)']]);
 });
+
+it('does not read FROM inside a function call as a table reference', function () {
+    expect(rw('select extract(year from shop.orders) from t shop'))
+        ->toBe(['select extract(year from shop.orders) from t shop', false, ['shop.orders', 'shop (used as a name)']]);
+    expect(rw("select trim(leading 'x' from shop.orders) from t shop"))
+        ->toBe(["select trim(leading 'x' from shop.orders) from t shop", false, ['shop.orders', 'shop (used as a name)']]);
+    // A column named like the database inside EXTRACT does not put a table named old in scope.
+    expect(rw('select extract(year from t.shop) from shop.orders t'))
+        ->toBe(['select extract(year from t.shop) from `shop_v2`.orders t', true, []]);
+});
+
+it('still reads FROM inside a parenthesised subquery as a table reference', function () {
+    expect(rw('select (select 1 from shop.orders) from t shop'))
+        ->toBe(['select (select 1 from `shop_v2`.orders) from t shop', true, []]);
+    expect(rw('select 1 from t shop where exists (select 1 from x where y in (select 1 from shop.orders))'))
+        ->toBe(['select 1 from t shop where exists (select 1 from x where y in (select 1 from `shop_v2`.orders))', true, []]);
+});
+
+it('sees a table named old in a comma-joined table list', function () {
+    expect(rw('select shop.orders from t, x.shop'))
+        ->toBe(['select shop.orders from t, x.shop', false, ['shop.orders', 'shop (used as a name)']]);
+    expect(rw('select shop.orders from t join u on u.id = t.id, x.shop'))
+        ->toBe(['select shop.orders from t join u on u.id = t.id, x.shop', false, ['shop.orders', 'shop (used as a name)']]);
+    expect(rw('update t, x.shop set shop.orders = 1'))
+        ->toBe(['update t, x.shop set shop.orders = 1', false, ['shop.orders', 'shop (used as a name)']]);
+});
+
+it('rewrites a qualifier after a comma in a table list as a sure reference', function () {
+    expect(rw('select shop.id from t shop, shop.orders o'))
+        ->toBe(['select shop.id from t shop, `shop_v2`.orders o', true, ['shop.id', 'shop (used as a name)']]);
+});
+
+it('does not treat commas outside a table list as table references', function () {
+    // Select list, SET list and SELECT ... INTO variables.
+    expect(rw('select x.shop, shop.orders.id from shop.orders'))
+        ->toBe(['select x.shop, `shop_v2`.orders.id from `shop_v2`.orders', true, []]);
+    expect(rw('update shop.orders set a = 1, b = x.shop'))
+        ->toBe(['update `shop_v2`.orders set a = 1, b = x.shop', true, []]);
+    expect(rw('select a, b into v1, x.shop from shop.orders'))
+        ->toBe(['select a, b into v1, x.shop from `shop_v2`.orders', true, []]);
+});

@@ -60,8 +60,18 @@ function actFixture(string $engine): void
     $pdo->exec('create database '.actQuote($engine, ACT_DB));
     if ($engine === 'pgsql') {
         $p = Engines::params('pgsql');
-        (new PDO("pgsql:host={$p['host']};port={$p['port']};dbname=".ACT_DB, $p['username'], $p['password']))
-            ->exec('create table customers (id int primary key)');
+        $db = new PDO("pgsql:host={$p['host']};port={$p['port']};dbname=".ACT_DB, $p['username'], $p['password']);
+        $db->exec('create table customers (id int primary key)');
+        $db = null;
+        // The server ends a closed session's backend asynchronously; wait so it doesn't count as another session.
+        $check = $pdo->prepare('select count(*) from pg_stat_activity where datname = ?');
+        for ($try = 0; $try < 50; $try++) {
+            $check->execute([ACT_DB]);
+            if ((int) $check->fetchColumn() === 0) {
+                break;
+            }
+            usleep(100_000);
+        }
 
         return;
     }
