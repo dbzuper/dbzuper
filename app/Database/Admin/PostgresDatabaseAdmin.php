@@ -62,7 +62,7 @@ class PostgresDatabaseAdmin implements DatabaseAdmin
         $blockers = [];
 
         $row = $db->selectOne(
-            'SELECT (d.datdba = r.oid) AS owner, r.rolsuper AS super, r.rolcreatedb AS createdb FROM pg_database d, pg_roles r WHERE d.datname = ? AND r.rolname = current_user',
+            'SELECT pg_has_role(current_user, d.datdba, \'MEMBER\') AS owner, r.rolsuper AS super, r.rolcreatedb AS createdb FROM pg_database d, pg_roles r WHERE d.datname = ? AND r.rolname = current_user',
             [$old],
         );
         if ($row === null) {

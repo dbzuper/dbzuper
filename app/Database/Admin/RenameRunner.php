@@ -26,47 +26,50 @@ class RenameRunner
                 }
             } catch (Throwable $e) {
                 $message = $this->message($e);
-                $undone = $this->undo($db, $step, $completed);
+                $undoFailure = $this->undo($db, $completed);
+                $error = "Step {$number} ({$step->label}): {$message}";
+                if ($undoFailure !== null) {
+                    ['step' => $k, 'label' => $label, 'message' => $undoMessage] = $undoFailure;
+                    $error .= "; undo of step {$k} ({$label}) failed: {$undoMessage}; ".match (true) {
+                        $k === $number - 1 => 'no steps were undone',
+                        $k === $number - 2 => 'step '.($k + 1).' was undone',
+                        default => 'steps '.($k + 1).'..'.($number - 1).' were undone',
+                    };
+                }
                 $record->forceFill([
-                    'status' => $undone ? DatabaseRenameStatus::Failed : DatabaseRenameStatus::UndoFailed,
-                    'error' => "Step {$number} ({$step->label}): {$message}",
+                    'status' => $undoFailure === null ? DatabaseRenameStatus::Failed : DatabaseRenameStatus::UndoFailed,
+                    'error' => $error,
                 ])->save();
 
-                throw new RenameFailed($number, $step->label, $message, $undone);
+                throw new RenameFailed($number, $step->label, $message, $undoFailure === null, $undoFailure['step'] ?? null, $undoFailure['message'] ?? null);
             }
 
-            $completed[] = $step;
+            $completed[$number] = $step;
             $record->forceFill(['step' => $number])->save();
-            $record->touch();
         }
 
         $record->forceFill(['status' => DatabaseRenameStatus::Done])->save();
     }
 
     /**
-     * @param  list<RenameStep>  $completed
+     * Reverses only the completed steps (a failing step's undo assumes it finished), newest first.
+     *
+     * @param  array<int, RenameStep>  $completed  keyed by step number
+     * @return array{step: int, label: string, message: string}|null the undo that failed, or null when all were undone
      */
-    private function undo(Connection $db, RenameStep $failing, array $completed): bool
+    private function undo(Connection $db, array $completed): ?array
     {
-        // The failing step may have half-applied; reverse it best effort.
-        foreach ($failing->undo as $sql) {
-            try {
-                $db->statement($sql);
-            } catch (Throwable) {
-            }
-        }
-
-        foreach (array_reverse($completed) as $step) {
+        foreach (array_reverse($completed, true) as $number => $step) {
             try {
                 foreach ($step->undo as $sql) {
                     $db->statement($sql);
                 }
-            } catch (Throwable) {
-                return false;
+            } catch (Throwable $e) {
+                return ['step' => $number, 'label' => $step->label, 'message' => $this->message($e)];
             }
         }
 
-        return true;
+        return null;
     }
 
     private function message(Throwable $e): string
