@@ -2,6 +2,7 @@
 
 namespace App\Transfers\Export;
 
+use App\Database\Admin\MySqlViewOrder;
 use App\Enums\DriverName;
 use App\Transfers\Io\DumpWriter;
 use App\Transfers\TransferProgress;
@@ -243,33 +244,9 @@ final class MySqlBuiltinExporter implements BuiltinExporter
      */
     private function viewsInOrder(PDO $pdo, array $views): array
     {
-        $creates = [];
-        foreach ($views as $view) {
-            $creates[$view] = self::withoutDefiner(self::showCreate($pdo, 'VIEW', $view));
-        }
+        $creates = array_map(fn (string $view) => self::withoutDefiner(self::showCreate($pdo, 'VIEW', $view)), $views);
 
-        // SHOW CREATE VIEW names every table and view it reads as `name`, so a view depends on each other chosen
-        // view whose quoted name appears in its text. A false match (a column alias spelled like a view) only
-        // reorders; a cycle (impossible for real views) falls back to name order.
-        $ordered = [];
-        $state = [];
-        $visit = function (string $view) use (&$visit, &$ordered, &$state, $creates, $views): void {
-            if (isset($state[$view])) {
-                return;
-            }
-            $state[$view] = 'visiting';
-            foreach ($views as $other) {
-                if ($other !== $view && str_contains($creates[$view], self::quote($other))) {
-                    $visit($other);
-                }
-            }
-            $ordered[] = $creates[$view];
-        };
-        foreach ($views as $view) {
-            $visit($view);
-        }
-
-        return $ordered;
+        return array_map(fn (int $i) => $creates[$i], MySqlViewOrder::order($views, $creates));
     }
 
     /**

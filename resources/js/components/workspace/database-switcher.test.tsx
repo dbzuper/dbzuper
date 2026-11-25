@@ -15,6 +15,21 @@ vi.mock('@/lib/databases-api', async (orig) => ({
     databasesApi: api,
 }));
 
+vi.mock('@/components/databases/create-database-dialog', () => ({
+    CreateDatabaseDialog: ({
+        open,
+        onCreated,
+    }: {
+        open: boolean;
+        onCreated: (name: string) => void;
+    }) =>
+        open ? (
+            <div role="dialog" aria-label="New database">
+                <button onClick={() => onCreated('fresh')}>created</button>
+            </div>
+        ) : null,
+}));
+
 import { DatabaseSwitcher } from './database-switcher';
 import { WorkspaceHeader } from './workspace-header';
 
@@ -206,5 +221,45 @@ describe('WorkspaceHeader', () => {
         expect(
             screen.getByRole('button', { name: /Database: shop/ }),
         ).toBeInTheDocument();
+    });
+});
+
+describe('DatabaseSwitcher new database', () => {
+    const conn = (extra = {}) =>
+        ({
+            ...base,
+            ref: '5:shop',
+            database: 'shop',
+            server_level: true,
+            ...extra,
+        }) as never;
+
+    it('opens the new database dialog from the bottom of the menu', async () => {
+        render(<DatabaseSwitcher connection={conn()} />);
+        fireEvent.keyDown(
+            screen.getByRole('button', { name: /Database: shop/ }),
+            { key: 'Enter' },
+        );
+        const items = await screen.findAllByRole('menuitem');
+        expect(items[items.length - 1]).toHaveTextContent('New database…');
+
+        fireEvent.click(
+            screen.getByRole('menuitem', { name: 'New database…' }),
+        );
+        fireEvent.click(await screen.findByRole('button', { name: 'created' }));
+        expect(inertia.router.visit).toHaveBeenCalledWith('/c/5/fresh');
+    });
+
+    it('disables it with the reason on a read-only connection', async () => {
+        render(<DatabaseSwitcher connection={conn({ read_only: true })} />);
+        fireEvent.keyDown(
+            screen.getByRole('button', { name: /Database: shop/ }),
+            { key: 'Enter' },
+        );
+        const item = await screen.findByRole('menuitem', {
+            name: /New database…/,
+        });
+        expect(item).toHaveAttribute('aria-disabled', 'true');
+        expect(item).toHaveAttribute('title', 'This connection is read-only');
     });
 });

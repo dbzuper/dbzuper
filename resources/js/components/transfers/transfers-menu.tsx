@@ -13,10 +13,9 @@ import {
     TooltipProvider,
     TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { READ_ONLY_REASON } from '@/lib/read-only';
 import type { ConnectionSummary } from '@/types/connection';
 import { useWorkspace } from '@/universe/store';
-
-export const READ_ONLY_REASON = 'This connection is read-only';
 
 /** The workspace header's "Backup & restore" menu: opens the backup or the restore dialog. */
 export function TransfersMenu({

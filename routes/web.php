@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\DatabaseAdminController;
 use App\Http\Controllers\Api\DatabaseController;
 use App\Http\Controllers\Api\HistoryController;
 use App\Http\Controllers\Api\LayoutController;
@@ -39,6 +40,17 @@ Route::middleware('auth')->group(function () {
 
     Route::get('api/c/{connection}/databases', DatabaseController::class)
         ->middleware('throttle:dbzuper-api')->name('api.databases.index');
+
+    // Database actions: server-level connections only (DatabaseActionRequest::authorizeServer), no RequireDatabase.
+    Route::prefix('api/c/{connection}')->name('api.')->middleware('throttle:dbzuper-api')->group(function () {
+        Route::get('databases/options', [DatabaseAdminController::class, 'options'])->name('databases.options');
+        Route::post('databases/preview', [DatabaseAdminController::class, 'preview'])->name('databases.preview');
+        Route::post('databases', [DatabaseAdminController::class, 'store'])->name('databases.store');
+        Route::post('databases/{database}/rename', [DatabaseAdminController::class, 'rename'])->where('database', '[^/]+')->name('databases.rename');
+        Route::put('databases/{database}/collation', [DatabaseAdminController::class, 'collation'])->where('database', '[^/]+')->name('databases.collation');
+        Route::delete('databases/{database}', [DatabaseAdminController::class, 'destroy'])->where('database', '[^/]+')->name('databases.destroy');
+        Route::post('database-renames/{rename}/dismiss', [DatabaseAdminController::class, 'dismiss'])->whereNumber('rename')->name('database-renames.dismiss');
+    });
 
     Route::prefix('api/c/{connection}')->name('api.')->middleware(['throttle:dbzuper-api', RequireDatabase::class])->group(function () {
         Route::get('schema', [SchemaController::class, 'show'])->name('schema.show');

@@ -200,6 +200,12 @@ class SavedConnection extends Model
         return $this->hasMany(QueryHistoryEntry::class, 'connection_id')->withAttributes(['database' => $this->storageDatabase()]);
     }
 
+    /** @return HasMany<DatabaseRename, $this> */
+    public function renames(): HasMany
+    {
+        return $this->hasMany(DatabaseRename::class);
+    }
+
     /** @return HasMany<Transfer, $this> */
     public function transfers(): HasMany
     {

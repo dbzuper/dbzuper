@@ -2,6 +2,7 @@
 
 namespace App\Database\Drivers;
 
+use App\Database\Admin\DatabaseAdmin;
 use App\Database\CellValue;
 use App\Database\ColumnKind;
 use App\Database\Contracts\Driver;
@@ -99,6 +100,11 @@ class SqliteDriver implements Driver
     public function ddl(Connection $db, string $table, string $kind): ?string
     {
         return $db->selectOne("select sql from sqlite_master where name = ? and type in ('table', 'view')", [$table])?->sql;
+    }
+
+    public function databaseAdmin(): ?DatabaseAdmin
+    {
+        return null;
     }
 
     public function quoteIdentifier(string $name): string

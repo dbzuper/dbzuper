@@ -2,6 +2,7 @@
 
 namespace App\Database\Contracts;
 
+use App\Database\Admin\DatabaseAdmin;
 use App\Database\CellValue;
 use App\Database\Query\StatementResult;
 use App\Database\Sql\Classification;
@@ -83,4 +84,7 @@ interface Driver
 
     /** Quote one identifier as a single name (no splitting on dots). */
     public function quoteIdentifier(string $name): string;
+
+    /** Create, drop and collation SQL for whole databases, or null when the engine has none to manage (SQLite). */
+    public function databaseAdmin(): ?DatabaseAdmin;
 }

@@ -15,6 +15,11 @@ import { pickPathTarget } from '@/universe/path-pick';
 import { useWorkspace } from '@/universe/store';
 import { INSPECTOR_HEADING_ID } from '@/components/inspector/inspector-panel';
 import { togglePalette } from '@/lib/workspace-shortcuts';
+vi.mock('@/components/databases/create-database-dialog', () => ({
+    CreateDatabaseDialog: ({ open }: { open: boolean }) =>
+        open ? <div role="dialog" aria-label="New database" /> : null,
+}));
+
 import { CommandPalette } from './command-palette';
 import { tableTabOf } from '@/test/browse-tabs';
 
@@ -468,6 +473,62 @@ describe('CommandPalette backup and restore actions', () => {
         ).toBeInTheDocument();
         expect(
             screen.queryByRole('option', { name: 'Restore from file…' }),
+        ).toBeNull();
+    });
+});
+
+describe('CommandPalette new database action', () => {
+    const connection = (extra = {}) =>
+        ({
+            id: 1,
+            ref: '1:shop',
+            server_level: true,
+            read_only: false,
+            ...extra,
+        }) as never;
+
+    it('opens the new database dialog on a server-level workspace', () => {
+        render(
+            <CommandPalette
+                connectionId="1:shop"
+                snapshot={snap}
+                onRefresh={() => {}}
+                connection={connection()}
+            />,
+        );
+        fireEvent.click(screen.getByRole('option', { name: 'New database…' }));
+        expect(
+            screen.getByRole('dialog', { name: 'New database' }),
+        ).toBeInTheDocument();
+        expect(useWorkspace.getState().paletteOpen).toBe(false);
+    });
+
+    it('is not listed on a fixed-database workspace', () => {
+        render(
+            <CommandPalette
+                connectionId="1"
+                snapshot={snap}
+                onRefresh={() => {}}
+                connection={connection({ server_level: false })}
+            />,
+        );
+        expect(
+            screen.queryByRole('option', { name: 'New database…' }),
+        ).toBeNull();
+    });
+
+    it('is not listed on a read-only connection', () => {
+        render(
+            <CommandPalette
+                connectionId="1:shop"
+                snapshot={snap}
+                onRefresh={() => {}}
+                connection={connection({ read_only: true })}
+                readOnly
+            />,
+        );
+        expect(
+            screen.queryByRole('option', { name: 'New database…' }),
         ).toBeNull();
     });
 });

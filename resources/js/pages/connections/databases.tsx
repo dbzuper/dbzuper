@@ -1,9 +1,21 @@
-import { Head, Link } from '@inertiajs/react';
-import { ArrowLeft, Database, Search } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { Head, Link, router } from '@inertiajs/react';
+import { ArrowLeft, Database, Plus, Search } from 'lucide-react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { safeStorage } from '@/browse/safe-storage';
+import { CollationDialog } from '@/components/databases/collation-dialog';
+import { CreateDatabaseDialog } from '@/components/databases/create-database-dialog';
+import { DatabaseRowMenu } from '@/components/databases/database-row-menu';
+import { DropDatabaseDialog } from '@/components/databases/drop-database-dialog';
+import { InterruptedRenames } from '@/components/databases/interrupted-renames';
+import { RenameDatabaseDialog } from '@/components/databases/rename-database-dialog';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+    Tooltip,
+    TooltipContent,
+    TooltipProvider,
+    TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { workspaceUrl } from '@/lib/connections';
 import {
     databasesApi,
@@ -18,14 +30,19 @@ import {
     formatConnectionTarget,
     shortVersion,
 } from '@/lib/format';
+import { READ_ONLY_REASON } from '@/lib/read-only';
 import { prefetchWorkspace } from '@/lib/prefetch-workspace';
 import { dbErrorFrom } from '@/lib/workspace-api';
 import { cn } from '@/lib/utils';
-import type { ConnectionSummary } from '@/types/connection';
+import type { ConnectionSummary, DriverValue } from '@/types/connection';
 import type { DbErrorPayload } from '@/types/schema';
 
 const UNOPENABLE =
     "This name can't be used in a connection, so DBZuper can't open it.";
+
+type Action =
+    | { kind: 'create' }
+    | { kind: 'rename' | 'collation' | 'drop'; name: string };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -41,6 +58,12 @@ export default function Databases({
     const [showSystem, setShowSystem] = useState(() =>
         readShowSystem(safeStorage),
     );
+    const [action, setAction] = useState<Action | null>(null);
+    const reasonId = useId();
+    const readOnly = connection.read_only;
+    const closeAction = (open: boolean) => {
+        if (!open) setAction(null);
+    };
 
     const load = useCallback(() => {
         setError(null);
@@ -120,7 +143,46 @@ export default function Databases({
                         />
                         Show system databases
                     </label>
+                    {readOnly ? (
+                        <TooltipProvider delayDuration={0}>
+                            <Tooltip>
+                                <TooltipTrigger asChild>
+                                    {/* Not disabled, so it can be hovered and focused to read why. */}
+                                    <Button
+                                        size="sm"
+                                        aria-disabled="true"
+                                        aria-describedby={reasonId}
+                                        className="cursor-not-allowed opacity-50"
+                                        onClick={(e) => e.preventDefault()}
+                                    >
+                                        <Plus aria-hidden /> New database
+                                    </Button>
+                                </TooltipTrigger>
+                                <TooltipContent>
+                                    {READ_ONLY_REASON}
+                                </TooltipContent>
+                            </Tooltip>
+                            <span id={reasonId} className="sr-only">
+                                {READ_ONLY_REASON}
+                            </span>
+                        </TooltipProvider>
+                    ) : (
+                        <Button
+                            size="sm"
+                            onClick={() => setAction({ kind: 'create' })}
+                        >
+                            <Plus aria-hidden /> New database
+                        </Button>
+                    )}
                 </div>
+
+                {list && list.renames.length > 0 && (
+                    <InterruptedRenames
+                        connectionId={connection.id}
+                        renames={list.renames}
+                        onChanged={load}
+                    />
+                )}
 
                 {error ? (
                     <div
@@ -164,11 +226,50 @@ export default function Databases({
                                 connectionId={connection.id}
                                 database={d}
                                 last={d.name === list.last_database}
+                                driver={connection.driver}
+                                readOnly={readOnly}
+                                onAction={(kind) =>
+                                    setAction({ kind, name: d.name })
+                                }
                             />
                         ))}
                     </ul>
                 )}
             </div>
+
+            <CreateDatabaseDialog
+                connection={connection}
+                open={action?.kind === 'create'}
+                onOpenChange={closeAction}
+                onCreated={(name) =>
+                    router.visit(workspaceUrl(connection.id, name))
+                }
+            />
+            {action && action.kind !== 'create' && (
+                <>
+                    <RenameDatabaseDialog
+                        connection={connection}
+                        database={action.name}
+                        open={action.kind === 'rename'}
+                        onOpenChange={closeAction}
+                        onChanged={load}
+                    />
+                    <CollationDialog
+                        connection={connection}
+                        database={action.name}
+                        open={action.kind === 'collation'}
+                        onOpenChange={closeAction}
+                        onChanged={load}
+                    />
+                    <DropDatabaseDialog
+                        connection={connection}
+                        database={action.name}
+                        open={action.kind === 'drop'}
+                        onOpenChange={closeAction}
+                        onChanged={load}
+                    />
+                </>
+            )}
         </>
     );
 }
@@ -177,10 +278,16 @@ function DatabaseRow({
     connectionId,
     database: d,
     last,
+    driver,
+    readOnly,
+    onAction,
 }: {
     connectionId: number;
     database: DatabaseEntry;
     last: boolean;
+    driver: DriverValue;
+    readOnly: boolean;
+    onAction: (kind: 'rename' | 'collation' | 'drop') => void;
 }) {
     const details = (
         <>
@@ -210,10 +317,10 @@ function DatabaseRow({
         </>
     );
     const row =
-        'flex items-center gap-3 px-4 py-3 first:rounded-t-[13px] last:rounded-b-[13px]';
+        'flex min-w-0 flex-1 items-center gap-3 px-4 py-3 first:rounded-t-[13px] last:rounded-b-[13px]';
 
     return (
-        <li>
+        <li className="flex items-center">
             {d.openable ? (
                 <Link
                     href={workspaceUrl(connectionId, d.name)}
@@ -236,6 +343,14 @@ function DatabaseRow({
                     <span className="sr-only">{UNOPENABLE}</span>
                 </div>
             )}
+            <DatabaseRowMenu
+                database={d}
+                driver={driver}
+                readOnly={readOnly}
+                onRename={() => onAction('rename')}
+                onCollation={() => onAction('collation')}
+                onDrop={() => onAction('drop')}
+            />
         </li>
     );
 }

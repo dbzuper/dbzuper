@@ -1,7 +1,14 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const visit = vi.hoisted(() => vi.fn());
 vi.mock('@inertiajs/react', () => ({
     Head: () => null,
     Link: ({
@@ -16,10 +23,17 @@ vi.mock('@inertiajs/react', () => ({
             {children}
         </a>
     ),
-    router: { visit: vi.fn() },
+    router: { visit },
 }));
 
-const api = vi.hoisted(() => ({ list: vi.fn() }));
+const api = vi.hoisted(() => ({
+    list: vi.fn(),
+    options: vi.fn(),
+    preview: vi.fn(),
+    create: vi.fn(),
+    drop: vi.fn(),
+    dismissRename: vi.fn(),
+}));
 vi.mock('@/lib/databases-api', async (orig) => ({
     ...(await orig<typeof import('@/lib/databases-api')>()),
     databasesApi: api,
@@ -78,6 +92,7 @@ beforeEach(() => {
         ],
         last_database: 'shop staging',
         server_version: '8.4.0',
+        renames: [],
     });
 });
 
@@ -178,5 +193,137 @@ describe('database list', () => {
 
         expect(await rows()).toHaveLength(3);
         expect(api.list).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('database actions', () => {
+    const openRowMenu = async (name: string) =>
+        fireEvent.keyDown(
+            await screen.findByRole('button', {
+                name: `Actions for ${name}`,
+            }),
+            { key: 'Enter' },
+        );
+
+    it('has a menu on user databases only', async () => {
+        render(<Databases connection={connection} />);
+        await rows();
+        fireEvent.click(
+            screen.getByRole('checkbox', { name: 'Show system databases' }),
+        );
+        expect(
+            screen.getByRole('button', { name: 'Actions for blog' }),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByRole('button', {
+                name: 'Actions for information_schema',
+            }),
+        ).toBeNull();
+        expect(
+            screen.queryByRole('button', { name: 'Actions for weird;name' }),
+        ).toBeNull();
+    });
+
+    it('creates a database and opens it', async () => {
+        api.options.mockResolvedValue({
+            charsets: [],
+            defaults: null,
+            current: null,
+            supports_collation: false,
+        });
+        api.preview.mockResolvedValue({
+            sql: ['CREATE DATABASE `fresh`'],
+            blockers: [],
+            warnings: [],
+            inventory: null,
+            steps: null,
+        });
+        api.create.mockResolvedValue({ name: 'fresh' });
+        render(<Databases connection={connection} />);
+        await rows();
+        fireEvent.click(screen.getByRole('button', { name: 'New database' }));
+        fireEvent.change(await screen.findByLabelText('Name'), {
+            target: { value: ' fresh ' },
+        });
+        await screen.findByText(/CREATE DATABASE `fresh`/);
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+        await waitFor(() => expect(visit).toHaveBeenCalledWith('/c/5/fresh'));
+    });
+
+    it('drops a database and reloads the list', async () => {
+        api.preview.mockResolvedValue({
+            sql: ['DROP DATABASE `blog`'],
+            blockers: [],
+            warnings: [],
+            inventory: null,
+            steps: null,
+        });
+        api.drop.mockResolvedValue({ name: 'blog' });
+        render(<Databases connection={connection} />);
+        await rows();
+        await openRowMenu('blog');
+        fireEvent.click(screen.getByRole('menuitem', { name: /Drop/ }));
+        fireEvent.change(await screen.findByLabelText('Type blog to confirm'), {
+            target: { value: 'blog' },
+        });
+        await screen.findByText(/DROP DATABASE `blog`/);
+        fireEvent.click(screen.getByRole('button', { name: 'Drop database' }));
+        await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+        expect(api.drop).toHaveBeenCalledWith(5, 'blog', 'blog');
+    });
+
+    it('disables New database and the menu items on a read-only connection', async () => {
+        render(<Databases connection={{ ...connection, read_only: true }} />);
+        await rows();
+        const button = screen.getByRole('button', { name: 'New database' });
+        expect(button).toHaveAttribute('aria-disabled', 'true');
+        fireEvent.click(button);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(
+            screen.getAllByText('This connection is read-only').length,
+        ).toBeGreaterThan(0);
+        await openRowMenu('blog');
+        for (const item of screen.getAllByRole('menuitem'))
+            expect(item).toHaveAttribute('aria-disabled', 'true');
+    });
+
+    it('shows interrupted renames and dismisses them', async () => {
+        api.list.mockResolvedValueOnce({
+            databases: [entry('blog')],
+            last_database: null,
+            server_version: '8.4.0',
+            renames: [
+                {
+                    id: 9,
+                    old_name: 'shop',
+                    new_name: 'shop_v2',
+                    status: 'interrupted',
+                    step: 3,
+                    error: null,
+                    definitions_sql: 'CREATE VIEW v AS SELECT 1;',
+                    definitions_database: 'shop',
+                    contents: [
+                        {
+                            name: 'shop',
+                            exists: true,
+                            objects: { tables: ['orders'] },
+                        },
+                        { name: 'shop_v2', exists: false, objects: {} },
+                    ],
+                },
+            ],
+        });
+        api.dismissRename.mockResolvedValue(undefined);
+        render(<Databases connection={connection} />);
+        expect(await screen.findByText(/shop → shop_v2/)).toBeInTheDocument();
+        expect(screen.getByText(/Completed steps 1–3/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+        expect(api.dismissRename).toHaveBeenCalledWith(5, 9);
+        await waitFor(() =>
+            expect(
+                screen.queryByText(/shop → shop_v2/),
+            ).not.toBeInTheDocument(),
+        );
     });
 });

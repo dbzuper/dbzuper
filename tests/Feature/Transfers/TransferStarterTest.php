@@ -1,12 +1,15 @@
 <?php
 
+use App\Enums\DatabaseRenameStatus;
 use App\Enums\TransferDirection;
 use App\Enums\TransferMethod;
 use App\Enums\TransferStatus;
+use App\Models\DatabaseRename;
 use App\Models\SavedConnection;
 use App\Models\Transfer;
 use App\Transfers\TransferConflict;
 use App\Transfers\TransferStarter;
+use Illuminate\Support\Facades\DB;
 
 function startTestTransfer(SavedConnection $c, TransferDirection $d = TransferDirection::Export): Transfer
 {
@@ -74,4 +77,33 @@ it('still refuses a new transfer while an upload is receiving chunks', function 
 
     expect(fn () => startTestTransfer($c))->toThrow(TransferConflict::class, 'A restore of this database is already running');
     expect($recent->fresh()->status)->toBe(TransferStatus::Uploading);
+});
+
+it('refuses a transfer while a rename of the database is active', function () {
+    $server = SavedConnection::factory()->create(['database' => '']);
+    DatabaseRename::create([
+        'saved_connection_id' => $server->id, 'user_id' => $server->user_id,
+        'old_name' => 'shop', 'new_name' => 'store', 'status' => DatabaseRenameStatus::Running,
+    ]);
+
+    expect(fn () => startTestTransfer($server->forDatabase('shop')))
+        ->toThrow(TransferConflict::class, 'A rename of this database is running');
+    expect(fn () => startTestTransfer($server->forDatabase('store')))
+        ->toThrow(TransferConflict::class, 'A rename of this database is running');
+    expect(startTestTransfer($server->forDatabase('other'))->database)->toBe('other');
+});
+
+it('locks the connection row before looking for conflicts, so it queues behind a rename', function () {
+    $server = SavedConnection::factory()->create(['database' => '']);
+    $inTransaction = [];
+    $outer = DB::transactionLevel();
+    DB::listen(function ($query) use (&$inTransaction, $outer) {
+        if (DB::transactionLevel() > $outer) {
+            $inTransaction[] = $query->sql;
+        }
+    });
+
+    startTestTransfer($server->forDatabase('one'));
+
+    expect($inTransaction[0] ?? '')->toMatch('/^select \* from "connections" where "connections"\."id" = \?/');
 });

@@ -624,6 +624,7 @@ export default function WorkspaceShow({
                             snapshot={snapshot}
                             onRefresh={() => void load(true)}
                             readOnly={connection.read_only}
+                            connection={connection}
                         />
                     )}
                     {onUniverse && <FocusChip />}
