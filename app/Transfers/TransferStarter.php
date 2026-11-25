@@ -5,6 +5,7 @@ namespace App\Transfers;
 use App\Enums\TransferDirection;
 use App\Enums\TransferMethod;
 use App\Enums\TransferStatus;
+use App\Models\DatabaseRename;
 use App\Models\SavedConnection;
 use App\Models\Transfer;
 use App\Models\User;
@@ -33,6 +34,10 @@ class TransferStarter
         $active = array_values(array_filter(TransferStatus::cases(), fn (TransferStatus $s) => $s->isActive()));
 
         return DB::transaction(function () use ($connection, $user, $direction, $method, $options, $fileName, $bytesTotal, $initial, $active) {
+            if (DatabaseRename::activeFor($connection, $connection->storageDatabase()) !== null) {
+                throw new TransferConflict('A rename of this database is running');
+            }
+
             $existing = Transfer::query()
                 ->where('saved_connection_id', $connection->getKey())
                 ->where('database', $connection->storageDatabase())
