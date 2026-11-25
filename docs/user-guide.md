@@ -204,9 +204,16 @@ with a fixed database don't have these actions.
       account as `DEFINER` on objects it doesn't own (the dialog names the objects and the privilege);
     - other sessions have the database selected;
     - routines or events the login can't see;
-    - views or routines that mention `old.` in a way DBZuper can't safely rewrite (an alias or table with the same name);
+    - MariaDB packages in the database (they can't be moved to another database);
+    - views that mention `old.` in a way DBZuper can't safely rewrite: a two-part `old.x` while a table alias or a
+      table named like the database is in scope, or `old.` followed by something that isn't one of the database's
+      objects. A table or column that merely has the same name as the database (`old.old.id`, `` `old` AS `old` ``)
+      is fine;
     - binary logging is on and the server's function restrictions would refuse recreating a routine or trigger.
 - **Warnings:**
+    - Triggers, routines and events that mention `old.` in a way DBZuper can't safely rewrite are left as written and
+      listed (they resolve names only when they run, so they don't stop the rename, but may still refer to the old
+      name).
     - Grants on the old name don't move (database, table and routine level); re-grant them on the new one.
     - Views and routines in other databases that mention the old name will break. Triggers and events elsewhere aren't
       scanned.
@@ -215,11 +222,16 @@ with a fixed database don't have these actions.
 - **Lock wait:** each step waits at most 10 seconds for a metadata lock; a busy table fails the step instead of
   hanging.
 - **If a step fails,** DBZuper undoes the completed steps in reverse and shows the failing step, the error and whether
-  the undo worked. If the undo also fails, or the request dies midway (timeout, crash, closed tab), the databases page
-  shows an **Interrupted** banner: which step was reached, the captured definitions as SQL to copy, and **Dismiss**
-  once you've sorted it out. While it is active, another rename or a backup or restore of either name is refused.
+  the undo worked. The undo drops the new database only while it is empty. If the undo also fails, the dialog lists
+  what is in each database now (tables, views, triggers, procedures, functions and events by name; on PostgreSQL,
+  whether each database exists) and offers the captured definitions as SQL to copy; they recreate the objects in the
+  old database. Closing the tab doesn't stop a rename that has started. If the request dies anyway (crash, server
+  restart), or the undo failed, the databases page shows an **Interrupted** banner: the steps that completed (or which
+  undo step failed), what is in each database, the definitions to copy, and **Dismiss** once you've sorted it out.
+  While it is active, another rename or a backup or restore of either name is refused.
 - **DBZuper's own data follows the rename:** layouts, pins, schema snapshots, history and the last-opened database move
-  to the new name. Other saved connections that point at the old name are not updated.
+  to the new name; if that fails, the rename still stands and a warning says so (dropping warns the same way when its
+  layout and pins couldn't be cleared). Other saved connections that point at the old name are not updated.
 
 ## Themes
 
