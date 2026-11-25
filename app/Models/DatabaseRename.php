@@ -7,7 +7,12 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** A rename of one database on a server-level connection, recorded step by step so an interrupted one can be recovered. */
+/**
+ * A rename of one database on a server-level connection, recorded step by step so an interrupted one can be recovered.
+ *
+ * @property string $old_name declared in a loop Larastan can't follow
+ * @property string $new_name
+ */
 class DatabaseRename extends Model
 {
     /** A running rename untouched for this long is presumed dead. */

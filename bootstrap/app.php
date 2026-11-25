@@ -29,7 +29,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // Change sets save values exactly as typed: no trimming, and '' stays an empty string, not NULL.
         // Upload chunks are raw bytes, never inspected as form or JSON input.
         $verbatim = fn (Request $request) => $request->is('api/c/*/tables/*/changes') || $request->is('api/c/*/transfers/*/upload');
-        $middleware->trimStrings(except: [$verbatim]);
+        // Database names are kept exactly too, so a name with a trailing space can still be typed to confirm a drop.
+        $databaseNames = fn (Request $request) => $request->is('api/c/*/databases', 'api/c/*/databases/*');
+        $middleware->trimStrings(except: [$verbatim, $databaseNames]);
         $middleware->convertEmptyStringsToNull(except: [$verbatim]);
 
         // DBZUPER_AUTO_LOGIN: must sign in before `auth` checks, so it is ordered just ahead of it.

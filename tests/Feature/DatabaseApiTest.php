@@ -25,6 +25,7 @@ it('lists the databases of a server-level connection', function () {
             ],
             'last_database' => 'shop',
             'server_version' => '8.4.0',
+            'renames' => [],
         ]);
 });
 

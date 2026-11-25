@@ -100,6 +100,36 @@ final class HistoryRecorder
         ]);
     }
 
+    /**
+     * One entry per database action, stored under the database it concerns ($scoped): a summary comment such as
+     * "-- Create database: shop" followed by the statements that ran, one per line. Best effort: reported, never
+     * thrown, since the action itself already happened.
+     *
+     * @param  list<string>  $sql
+     */
+    public function recordAdmin(SavedConnection $scoped, string $summary, array $sql, ?string $error, int $ms): void
+    {
+        try {
+            if (! $scoped->store_history) {
+                return;
+            }
+
+            [$text, $error] = self::redact(implode("\n", [$summary, ...$sql]), $error, $scoped->driver->value);
+
+            $scoped->history()->create([
+                'sql' => mb_substr($text, 0, self::MAX_SQL),
+                'kind' => 'admin',
+                'status' => $error === null ? 'ok' : 'error',
+                'duration_ms' => min(max(0, $ms), 4_294_967_295),
+                'row_count' => null,
+                'affected' => null,
+                'error' => $error,
+            ]);
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
     /** "512 B", "1.8 GB": binary multiples, one decimal from KB up. */
     public static function bytesForHumans(int $bytes): string
     {
