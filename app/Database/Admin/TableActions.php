@@ -278,7 +278,7 @@ class TableActions
             'sql' => $admin->renameSql($table, $kind, $new),
             'blockers' => $this->nameTaken($db, $driver, $new, $table),
             'warnings' => array_map(fn (string $m) => "{$m} may stop working", $admin->mentions($db, $table)),
-            'summary' => "-- Rename table: {$table} → {$new}",
+            'summary' => $kind === 'view' ? "-- Rename view: {$table} → {$new}" : "-- Rename table: {$table} → {$new}",
         ];
     }
 
@@ -430,8 +430,8 @@ class TableActions
 
     /**
      * A blocker when $new is already the name of a table or view (PostgreSQL: any relation; SQLite: also an index)
-     * of the database. SQLite and MySQL/MariaDB compare ignoring case: SQLite always does, and a MySQL database
-     * with such names can't move to a server with case-insensitive table names. The table itself doesn't count.
+     * of the database. SQLite compares ignoring ASCII case, as it does; MySQL/MariaDB ignore case only when the
+     * server's lower_case_table_names is above 0; PostgreSQL compares exactly. The table itself doesn't count.
      *
      * @return list<string>
      */
@@ -445,7 +445,7 @@ class TableActions
         $fold = match ($driver->name()) {
             DriverName::Postgres => fn (string $s) => $s,
             DriverName::Sqlite => strtolower(...),
-            default => mb_strtolower(...),
+            default => (int) ($db->selectOne('SELECT @@lower_case_table_names AS lctn')->lctn ?? 0) > 0 ? mb_strtolower(...) : fn (string $s) => $s,
         };
 
         foreach ($names as $name) {

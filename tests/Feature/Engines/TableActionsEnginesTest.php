@@ -205,7 +205,7 @@ it('handles awkward table names', function (string $engine) {
     }
 })->with(['mysql', 'mariadb', 'pgsql', 'sqlite']);
 
-it('refuses a rename to an existing name, including a case-only difference on MySQL', function (string $engine) {
+it('refuses a rename to an existing name, including a case-only difference where names ignore case', function (string $engine) {
     $connection = tactSetup($engine, [tactCreate($engine, 'orders'), tactCreate($engine, 'items')]);
 
     try {
@@ -214,10 +214,17 @@ it('refuses a rename to an existing name, including a case-only difference on My
         tactCall($connection, 'rename', ['table' => 'items', 'new_name' => 'orders'])->assertUnprocessable()
             ->assertJsonPath('blockers', ['orders already exists']);
 
+        // SQLite names always ignore case; MySQL/MariaDB ones only when lower_case_table_names > 0; quoted PostgreSQL
+        // names never do.
+        $ignoresCase = match ($engine) {
+            'sqlite' => true,
+            'pgsql' => false,
+            default => (int) tactPdo($engine)->query('select @@lower_case_table_names')->fetchColumn() > 0,
+        };
         $caseOnly = tactCall($connection, 'rename', ['table' => 'items', 'new_name' => 'Orders']);
-        if ($engine === 'pgsql') {
-            // Quoted PostgreSQL names are case-sensitive: "Orders" is another table.
-            $caseOnly->assertOk();
+        if (! $ignoresCase) {
+            // A case-sensitive server: "Orders" is another table.
+            $caseOnly->assertOk()->assertExactJson(['ok' => true, 'table' => 'Orders']);
             expect(tactTables($engine))->toBe(['Orders', 'orders']);
         } else {
             $caseOnly->assertUnprocessable()->assertJsonPath('blockers', ['orders already exists']);
@@ -225,7 +232,7 @@ it('refuses a rename to an existing name, including a case-only difference on My
         }
 
         // A case-only rename of the table itself is not a clash with itself.
-        if ($engine !== 'pgsql') {
+        if ($ignoresCase) {
             tactCall($connection, 'preview', ['action' => 'rename', 'table' => 'items', 'new_name' => 'Items'])->assertOk()
                 ->assertJsonPath('blockers', []);
         }
@@ -329,3 +336,71 @@ it('acts on the database of a server-level workspace', function (string $engine)
         tactDrop($engine);
     }
 })->with(['mysql', 'pgsql']);
+
+it('allows a case-only variant of an existing name on a case-sensitive MySQL server', function (string $engine) {
+    $connection = tactSetup($engine, [tactCreate($engine, 'orders'), tactCreate($engine, 'items')]);
+
+    try {
+        if ((int) tactPdo($engine)->query('select @@lower_case_table_names')->fetchColumn() !== 0) {
+            test()->markTestSkipped('The test server ignores table name case (lower_case_table_names > 0).');
+        }
+        tactCall($connection, 'preview', ['action' => 'rename', 'table' => 'items', 'new_name' => 'Orders'])->assertOk()
+            ->assertJsonPath('blockers', []);
+        tactCall($connection, 'rename', ['table' => 'orders', 'new_name' => 'Orders'])->assertOk()->assertExactJson(['ok' => true, 'table' => 'Orders']);
+        expect(tactTables($engine))->toBe(['Orders', 'items']);
+    } finally {
+        tactDrop($engine);
+    }
+})->with(['mysql', 'mariadb']);
+
+it('records a view rename as a view rename', function (string $engine) {
+    $connection = tactSetup($engine, [tactCreate($engine, 'src'), 'create view v_src as select id from src']);
+
+    try {
+        tactCall($connection, 'rename', ['table' => 'v_src', 'new_name' => 'v_new'])->assertOk()->assertExactJson(['ok' => true, 'table' => 'v_new']);
+
+        expect(tactTables($engine))->toBe(['src', 'v_new'])
+            ->and(strtok((string) QueryHistoryEntry::query()->where('connection_id', $connection->id)->sole()->sql, "\n"))->toBe('-- Rename view: v_src → v_new');
+    } finally {
+        tactDrop($engine);
+    }
+})->with(['mysql', 'mariadb', 'pgsql']);
+
+it('leaves no half-made copy when a duplicate fails', function (string $engine) {
+    // Rows the source holds but a copy with the same definition refuses on insert.
+    $setup = match ($engine) {
+        // MySQL 8's default sql_mode is strict with NO_ZERO_DATE: a zero date stored without it can't be copied.
+        'mysql' => ["set session sql_mode = ''", 'create table src (id int primary key, d date)', "insert into src values (1, '0000-00-00')"],
+        // MariaDB can switch CHECK constraints off for a session; the copy's CHECK applies again.
+        'mariadb' => ['create table src (id int primary key, n int, constraint positive check (n > 0))', 'set session check_constraint_checks = 0', 'insert into src values (1, -1)'],
+        // A NOT VALID CHECK leaves existing rows alone; the copy's (INCLUDING ALL) checks every inserted row.
+        'pgsql' => ['create table src (id int primary key, n int)', 'insert into src values (1, -1)', 'alter table src add constraint positive check (n > 0) not valid'],
+        'sqlite' => ['create table src (id integer primary key, n int check (n > 0))', 'pragma ignore_check_constraints = on', 'insert into src values (1, -1)'],
+    };
+    $connection = tactSetup($engine, $setup);
+
+    try {
+        $res = tactCall($connection, 'duplicate', ['table' => 'src', 'new_name' => 'dup', 'rows' => true])->assertUnprocessable();
+
+        expect($res->json('error.message'))->not->toBe('')
+            ->and(tactTables($engine))->toBe(['src'])
+            ->and(tactCount($engine, 'src'))->toBe(1);
+        $entry = QueryHistoryEntry::query()->where('connection_id', $connection->id)->sole();
+        $ran = explode("\n", (string) $entry->sql);
+        expect($entry->status)->toBe('error')
+            ->and($entry->error)->not->toBeNull()
+            ->and($ran[0])->toBe('-- Duplicate table: src → dup');
+        if (in_array($engine, ['mysql', 'mariadb'], true)) {
+            // No transactional DDL: the new table is dropped again, and the record says so.
+            expect($ran)->toBe([
+                '-- Duplicate table: src → dup',
+                'SET SESSION lock_wait_timeout = 10',
+                'CREATE TABLE `dup` LIKE `src`',
+                'INSERT INTO `dup` (`id`, `'.($engine === 'mysql' ? 'd' : 'n').'`) SELECT `id`, `'.($engine === 'mysql' ? 'd' : 'n').'` FROM `src`',
+                'DROP TABLE `dup`',
+            ]);
+        }
+    } finally {
+        tactDrop($engine);
+    }
+})->with(['mysql', 'mariadb', 'pgsql', 'sqlite']);
