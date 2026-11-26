@@ -101,6 +101,28 @@ describe('TableAdminDialogs', () => {
         expect(tab?.kind === 'table' && tab.table).toBe('people');
     });
 
+    it('drop: closes every tab of the dropped table and keeps others', async () => {
+        useBrowse.getState().openTable('5', 'users', { mode: 'permanent' });
+        useBrowse.getState().openNewView('5', 'users');
+        useBrowse.getState().openTable('5', 'orders', { mode: 'permanent' });
+        vi.spyOn(tablesApi, 'drop').mockResolvedValue({
+            ok: true,
+            table: null,
+        });
+        show({ action: 'drop', table: 'users' });
+        await screen.findByText(/SELECT 1/);
+        fireEvent.change(screen.getByRole('textbox'), {
+            target: { value: 'users' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Drop table' }));
+        await waitFor(() => expect(load).toHaveBeenCalled());
+        const tables = useBrowse
+            .getState()
+            .get('5')
+            .tabs.flatMap((t) => (t.kind === 'table' ? [t.table] : []));
+        expect(tables).toEqual(['orders']);
+    });
+
     it('drop: refreshes and reloads pins', async () => {
         vi.spyOn(tablesApi, 'drop').mockResolvedValue({
             ok: true,

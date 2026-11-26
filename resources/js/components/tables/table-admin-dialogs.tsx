@@ -14,6 +14,18 @@ import { RenameTableDialog } from './rename-table-dialog';
 /** The table action being shown: which one, on which table. */
 export type TableAdminRequest = { action: TableAdminAction; table: string };
 
+/** Closes the open tabs of a dropped table (and its records tab), through the store so close guards apply. */
+function closeTabsOf(ref: string, table: string): void {
+    const browse = useBrowse.getState();
+    for (const t of browse.get(ref).tabs)
+        if (t.kind === 'table' && t.table === table) browse.closeTab(ref, t.id);
+        else if (
+            t.kind === 'records' &&
+            t.title.startsWith(`Records · ${table} #`)
+        )
+            browse.closeRecords(ref);
+}
+
 type Props = {
     connection: ConnectionSummary;
     snapshot: SchemaSnapshot;
@@ -48,13 +60,18 @@ export function TableAdminDialogs({
     const done = (result: TableActionResult) => {
         if (action === 'rename' && result.table)
             useBrowse.getState().renameTable(ref, table, result.table);
-        void onRefresh().then(() => {
+        const follow = () => {
             if (action === 'rename' || action === 'drop')
                 void usePins.getState().load(ref);
+            if (action === 'drop') closeTabsOf(ref, table);
             if (action === 'duplicate' && result.table)
                 openTableTab(ref, result.table, { mode: 'permanent' });
             if (action === 'empty') useTableReload.getState().bump(ref, table);
-        });
+        };
+        // A failed refresh reports itself in the workspace page; nothing more to do here.
+        void onRefresh()
+            .then(follow)
+            .catch(() => undefined);
     };
     const common = { connection, table, onClose, onDone: done };
 
