@@ -1,6 +1,7 @@
 import { Code2, Copy, Plus, RefreshCw, Star } from 'lucide-react';
 import {
     useCallback,
+    useEffect,
     useMemo,
     useRef,
     useState,
@@ -20,6 +21,7 @@ import { tabDomId } from '@/components/browse/tab-bar';
 import type { TableActions } from '@/components/browse/table-context-menu';
 import { ReviewDialog } from '@/components/editing/review-dialog';
 import { Button } from '@/components/ui/button';
+import { tableReloadKey, useTableReload } from '@/browse/table-reload';
 import { usePending } from '@/editing/pending-store';
 import { writeClipboard } from '@/grid/copy';
 import type { RowFilter } from '@/lib/workspace-api';
@@ -95,6 +97,17 @@ export function TableTabView({ connection, snapshot, tab, actions }: Props) {
                 rowsCache.delete(`${connectionId}:${t.id}`);
         setRefreshNonce((n) => n + 1);
     }, [connectionId, tableName]);
+
+    // Rows changed outside the grid (the table was emptied): every view of it refetches.
+    const reloadTick = useTableReload(
+        (s) => s.ticks[tableReloadKey(connectionId, tableName)] ?? 0,
+    );
+    const seenTick = useRef(reloadTick);
+    useEffect(() => {
+        if (seenTick.current === reloadTick) return;
+        seenTick.current = reloadTick;
+        onCommitted();
+    }, [reloadTick, onCommitted]);
 
     // A new row goes to the top of the grid, staged with every view of the table (spec 4.1).
     const addRow = () => {

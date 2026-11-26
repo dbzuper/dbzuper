@@ -257,6 +257,51 @@ describe('reconcile after a schema refresh', () => {
     });
 });
 
+describe('renameTable', () => {
+    it('points every tab, recent and the records title at the new name, keeping filters and sort', () => {
+        const filters: RowFilter[] = [{ column: 'id', op: 'eq', value: '1' }];
+        st().openTable(C, 'users', {
+            mode: 'permanent',
+            state: { filters, sort: [{ column: 'id', direction: 'desc' }] },
+        });
+        st().openNewView(C, 'users');
+        st().openTable(C, 'orders', { mode: 'permanent' });
+        st().showRecords(C, 'Records · users #1');
+        st().renameTable(C, 'users', 'people');
+        expect(tableTabs().map((t) => t.table)).toEqual([
+            'people',
+            'people',
+            'orders',
+        ]);
+        const first = tableTabs()[0];
+        expect(first.state.filters).toEqual(filters);
+        expect(first.state.sort).toEqual([{ column: 'id', direction: 'desc' }]);
+        expect(st().get(C).recents).toContain('people');
+        expect(st().get(C).recents).not.toContain('users');
+        const records = st()
+            .get(C)
+            .tabs.find((t) => t.kind === 'records');
+        expect(records?.kind === 'records' && records.title).toBe(
+            'Records · people #1',
+        );
+    });
+
+    it('leaves other connections and similar names alone', () => {
+        st().openTable('2', 'users', { mode: 'permanent' });
+        st().openTable(C, 'users_old', { mode: 'permanent' });
+        st().showRecords(C, 'Records · users_old #1');
+        st().renameTable(C, 'users', 'people');
+        expect(tableTabs('2')[0].table).toBe('users');
+        expect(tableTabs()[0].table).toBe('users_old');
+        const records = st()
+            .get(C)
+            .tabs.find((t) => t.kind === 'records');
+        expect(records?.kind === 'records' && records.title).toBe(
+            'Records · users_old #1',
+        );
+    });
+});
+
 describe('persistence', () => {
     it('restores tabs from storage and survives corrupt or hostile data', async () => {
         st().openTable(C, 'order items/数据', { mode: 'permanent' });

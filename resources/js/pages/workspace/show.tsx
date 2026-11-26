@@ -20,6 +20,10 @@ import { DrawerSlotContext } from '@/components/browse/drawer-slot';
 import { panelDomId, TabBar, tabDomId } from '@/components/browse/tab-bar';
 import { TableSidebar } from '@/components/browse/table-sidebar';
 import { TableTabView } from '@/components/browse/table-tab';
+import {
+    TableAdminDialogs,
+    type TableAdminRequest,
+} from '@/components/tables/table-admin-dialogs';
 import { PendingGuard } from '@/components/editing/pending-guard';
 import { RadarLoader } from '@/components/radar';
 import { HistoryList } from '@/components/history/history-list';
@@ -358,6 +362,19 @@ export default function WorkspaceShow({
         () => (snapshot ? makeTableActions(connection, snapshot) : null),
         [connection, snapshot],
     );
+    // The table action dialog on show (Rename, Duplicate, Empty, Drop), opened from a sidebar row's menu.
+    const [adminRequest, setAdminRequest] = useState<TableAdminRequest | null>(
+        null,
+    );
+    const admin = useMemo(
+        () => ({
+            driver: connection.driver,
+            readOnly: connection.read_only,
+            onAction: (action: TableAdminRequest['action'], table: string) =>
+                setAdminRequest({ action, table }),
+        }),
+        [connection.driver, connection.read_only],
+    );
     const {
         model,
         status,
@@ -398,6 +415,15 @@ export default function WorkspaceShow({
             <Head title={connection.name} />
             <SkipLink />
             <PendingGuard />
+            {snapshot && (
+                <TableAdminDialogs
+                    connection={connection}
+                    snapshot={snapshot}
+                    request={adminRequest}
+                    onClose={() => setAdminRequest(null)}
+                    onRefresh={() => load(true)}
+                />
+            )}
             <WorkspaceHeader
                 connection={connection}
                 loading={loading}
@@ -435,6 +461,7 @@ export default function WorkspaceShow({
                         connectionId={connection.ref}
                         snapshot={snapshot}
                         actions={actions}
+                        admin={admin}
                     />
                 )}
 

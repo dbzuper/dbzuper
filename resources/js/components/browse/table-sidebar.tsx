@@ -37,7 +37,12 @@ import { formatRowCount } from '@/lib/format';
 import type { Pin } from '@/lib/pins-api';
 import { searchSchema } from '@/universe/search';
 import type { SchemaSnapshot, TableSchema } from '@/types/schema';
-import { TableContextMenu, type TableActions } from './table-context-menu';
+import { tableAdminActions } from '@/lib/tables-api';
+import {
+    TableContextMenu,
+    type TableActions,
+    type TableAdminMenu,
+} from './table-context-menu';
 import type { WorkspaceRef } from '@/types/connection';
 
 export const SIDEBAR_SEARCH_ID = 'table-sidebar-search';
@@ -77,6 +82,12 @@ const rowLabel = (name: string, count: string) =>
         ? name
         : `${name}, ${count} ${count === '1' ? 'row' : 'rows'}`;
 
+/** What the sidebar needs to offer table admin actions on its rows' menus. */
+export type SidebarAdmin = Pick<
+    TableAdminMenu,
+    'driver' | 'readOnly' | 'onAction'
+>;
+
 type RowProps = {
     connectionId: WorkspaceRef;
     table: TableSchema;
@@ -85,6 +96,7 @@ type RowProps = {
     pinned: boolean;
     tabbable: boolean;
     actions: TableActions;
+    admin?: SidebarAdmin;
     /** Set when the row sits inside a prefix group in All tables. */
     prefix?: string;
     style?: CSSProperties;
@@ -101,6 +113,7 @@ function SidebarRow({
     pinned,
     tabbable,
     actions,
+    admin,
     prefix,
     style,
     onFocusRow,
@@ -123,6 +136,13 @@ function SidebarRow({
             connectionId={connectionId}
             table={name}
             actions={actions}
+            admin={
+                admin && {
+                    ...admin,
+                    kind: table.kind,
+                    actions: tableAdminActions(admin.driver, table.kind),
+                }
+            }
         >
             <div
                 role="none"
@@ -337,10 +357,12 @@ export function TableSidebar({
     connectionId,
     snapshot,
     actions,
+    admin,
 }: {
     connectionId: WorkspaceRef;
     snapshot: SchemaSnapshot;
     actions: TableActions;
+    admin?: SidebarAdmin;
 }) {
     const [query, setQuery] = useState('');
     const [openSections, setOpenSections] = useState<Record<Section, boolean>>({
@@ -754,6 +776,7 @@ export function TableSidebar({
         table,
         section,
         actions,
+        admin,
         onFocusRow: setFocusKey,
         active: activeTable === table.name && section === activeSection,
         pinned: pinnedSet.has(table.name),

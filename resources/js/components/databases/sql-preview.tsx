@@ -1,7 +1,7 @@
 import { Check, Copy, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
-import type { DatabasePreview } from '@/lib/databases-api';
+import type { Preview } from './use-database-preview';
 
 /** A read-only monospace block of SQL with a Copy button. Statements get a closing `;`; a ready-made text is kept. */
 export function SqlPreview({
@@ -67,7 +67,7 @@ export function PreviewPanel({
     error,
     pending,
 }: {
-    preview: DatabasePreview | null;
+    preview: Preview | null;
     error: string | null;
     pending: boolean;
 }) {

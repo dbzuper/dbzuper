@@ -173,6 +173,26 @@ describe('TableSidebar', () => {
         expect(tableTabOf('1', 'orders')?.state.filters).toEqual(filters);
     });
 
+    it('offers table actions per row kind and reports the chosen one', () => {
+        const onAction = vi.fn();
+        render(
+            <TableSidebar
+                connectionId="1"
+                snapshot={snapshot}
+                actions={actions}
+                admin={{ driver: 'mysql', readOnly: false, onAction }}
+            />,
+        );
+        fireEvent.contextMenu(
+            screen.getByRole('treeitem', { name: /^active_users/ }),
+        );
+        const names = screen.getAllByRole('menuitem').map((e) => e.textContent);
+        expect(names).toContain('Rename…');
+        expect(names).not.toContain('Duplicate…');
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Drop…' }));
+        expect(onAction).toHaveBeenCalledWith('drop', 'active_users');
+    });
+
     it('opens a background tab from Open in new tab when the table is not open', () => {
         renderSidebar();
         fireEvent.contextMenu(screen.getByRole('treeitem', { name: /^users/ }));
