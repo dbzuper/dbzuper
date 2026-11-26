@@ -180,4 +180,41 @@ describe('TableAdminDialogs', () => {
         );
         expect(onRefresh).toHaveBeenCalled();
     });
+
+    it('properties: refreshes the schema after applying', async () => {
+        vi.mocked(tablesApi.options).mockResolvedValue({
+            kind: 'table',
+            actions: ['properties'],
+            properties: {
+                engine: null,
+                charset: null,
+                collation: null,
+                auto_increment: null,
+                auto_increment_column: null,
+                comment: '',
+                editable: ['comment'],
+            },
+            engines: [],
+            charsets: [],
+            row_estimate: null,
+            size_bytes: null,
+            not_copied: [],
+        });
+        vi.spyOn(tablesApi, 'properties').mockResolvedValue({
+            ok: true,
+            table: 'users',
+        });
+        const { onRefresh, onClose } = show({
+            action: 'properties',
+            table: 'users',
+        });
+        fireEvent.change(await screen.findByLabelText('Comment'), {
+            target: { value: 'hello' },
+        });
+        const apply = screen.getByRole('button', { name: 'Apply' });
+        await waitFor(() => expect(apply).toBeEnabled());
+        fireEvent.click(apply);
+        await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+        expect(onClose).toHaveBeenCalled();
+    });
 });

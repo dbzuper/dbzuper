@@ -10,6 +10,7 @@ import { DropTableDialog } from './drop-table-dialog';
 import { DuplicateTableDialog } from './duplicate-table-dialog';
 import { EmptyTableDialog } from './empty-table-dialog';
 import { RenameTableDialog } from './rename-table-dialog';
+import { TablePropertiesDialog } from './table-properties-dialog';
 
 /** The table action being shown: which one, on which table. */
 export type TableAdminRequest = { action: TableAdminAction; table: string };
@@ -39,7 +40,7 @@ type Props = {
 /**
  * Hosts the table action dialogs. A dialog that succeeds closes itself, then this applies the result: rename moves
  * the open tabs, then every action refreshes the schema and does its own follow-up (pins, opening the copy,
- * reloading an emptied table's tabs). The Properties dialog plugs in as one more case of the switch below.
+ * reloading an emptied table's tabs).
  */
 export function TableAdminDialogs({
     connection,
@@ -90,6 +91,8 @@ export function TableAdminDialogs({
             return <EmptyTableDialog key={table} {...common} />;
         case 'drop':
             return <DropTableDialog key={table} {...common} kind={kind} />;
+        case 'properties':
+            return <TablePropertiesDialog key={table} {...common} />;
         default:
             return null;
     }
