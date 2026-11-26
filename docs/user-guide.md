@@ -278,8 +278,8 @@ Views get Rename… (not on SQLite) and Drop… only.
 - Enter a name for the copy (it starts as `<table>_copy`) and choose whether to **Copy rows** (on by default). Duplicate
   never writes into an existing table.
 - The copy has the same columns, types, defaults, primary key, indexes, checks and comment (and, on MySQL and MariaDB,
-  engine and collation). **Not copied:** foreign keys, triggers and grants; on PostgreSQL also row-level policies. The
-  dialog lists what isn't copied.
+  engine and collation). **Not copied:** triggers on SQLite; foreign keys, triggers and grants on MySQL, MariaDB and
+  PostgreSQL (SQLite keeps the foreign keys); on PostgreSQL also row-level policies. The preview lists what isn't copied.
 - The copy gets its own ID counter; it never shares the original's.
 - On PostgreSQL and SQLite it runs as one transaction. On MySQL and MariaDB, if copying the rows fails, the new table
   is dropped again.
@@ -287,10 +287,12 @@ Views get Rename… (not on SQLite) and Drop… only.
 ### Emptying
 
 - Type the table name to confirm. The dialog shows the table's approximate row count.
-- MySQL and MariaDB reset the auto-increment counter. On PostgreSQL, **Reset ID counters** is on by default.
+- MySQL, MariaDB and SQLite reset the ID counter (the dialog says so). On PostgreSQL, **Reset ID counters** is on by
+  default.
 - Refused on MySQL, MariaDB and PostgreSQL while other tables have foreign keys that reference this one (the dialog
-  lists them as `child.column → this`). On SQLite it is a warning instead: referencing rows may be left orphaned or
-  the delete may fail, depending on `foreign_keys`.
+  lists them as `child.column → this`). On SQLite it is refused when the delete would cascade into, or set NULL or
+  the default in, another table (`ON DELETE CASCADE`, `SET NULL`, `SET DEFAULT`); with `RESTRICT` or no action it is a
+  warning instead, because the delete fails while rows in the other table reference these.
 
 ### Dropping
 

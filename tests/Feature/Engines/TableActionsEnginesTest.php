@@ -404,3 +404,45 @@ it('leaves no half-made copy when a duplicate fails', function (string $engine) 
         tactDrop($engine);
     }
 })->with(['mysql', 'mariadb', 'pgsql', 'sqlite']);
+
+it('renames and duplicates in a PostgreSQL schema whose name is not lowercase', function () {
+    $connection = tactSetup('pgsql', [
+        'create schema "MySchema"',
+        'create table "MySchema".src (id serial primary key, name varchar(50))',
+        'create table "MySchema".taken (id int)',
+        "insert into \"MySchema\".src (name) values ('a'), ('b')",
+    ]);
+    $connection->options = ['schema' => 'MySchema'];
+    $connection->save();
+
+    try {
+        tactCall($connection, 'preview', ['action' => 'rename', 'table' => 'src', 'new_name' => 'taken'])->assertOk()
+            ->assertJsonPath('blockers', ['taken already exists']);
+        tactCall($connection, 'duplicate', ['table' => 'src', 'new_name' => 'taken', 'rows' => true])->assertUnprocessable();
+        tactCall($connection, 'duplicate', ['table' => 'src', 'new_name' => 'src_copy', 'rows' => true])->assertOk();
+        tactCall($connection, 'rename', ['table' => 'src_copy', 'new_name' => 'moved'])->assertOk();
+        expect((int) tactPdo('pgsql')->query('select count(*) from "MySchema".moved')->fetchColumn())->toBe(2);
+    } finally {
+        tactDrop('pgsql');
+    }
+});
+
+it('blocks emptying a SQLite table whose delete would cascade into another table', function () {
+    $connection = tactSetup('sqlite', [
+        'create table parent (id integer primary key)',
+        'create table kid (id integer primary key, parent_id int references parent (id) on delete cascade)',
+        'create table plain (id integer primary key, parent_id int references parent (id))',
+        'insert into parent (id) values (1)',
+        'insert into kid (id, parent_id) values (1, 1)',
+    ]);
+
+    try {
+        tactCall($connection, 'preview', ['action' => 'empty', 'table' => 'parent'])->assertOk()
+            ->assertJsonPath('blockers', ['Referenced by kid.parent_id → parent (ON DELETE CASCADE)'])
+            ->assertJsonPath('warnings', ['The delete will fail while rows in plain reference these (plain.parent_id → parent)']);
+        tactCall($connection, 'empty', ['table' => 'parent', 'confirm' => 'parent'])->assertUnprocessable();
+        expect(tactCount('sqlite', 'kid'))->toBe(1);
+    } finally {
+        tactDrop('sqlite');
+    }
+});

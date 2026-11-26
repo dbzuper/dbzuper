@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { tablesApi } from '@/lib/tables-api';
@@ -15,7 +15,7 @@ export function copyName(table: string, taken: ReadonlySet<string>): string {
     return name;
 }
 
-/** Copy a table's structure, and by default its rows, under a new name. */
+/** Copy a table's structure, and by default its rows, under a new name; the preview warns what isn't copied. */
 export function DuplicateTableDialog({
     connection,
     table,
@@ -25,26 +25,12 @@ export function DuplicateTableDialog({
 }: TableDialogProps & { existing: ReadonlySet<string> }) {
     const [newName, setNewName] = useState(() => copyName(table, existing));
     const [rows, setRows] = useState(true);
-    const [notCopied, setNotCopied] = useState<string[]>([]);
     const state = useTablePreview(connection.ref, {
         action: 'duplicate',
         table,
         new_name: newName,
         rows,
     });
-
-    useEffect(() => {
-        let live = true;
-        tablesApi
-            .options(connection.ref, table)
-            .then((o) => {
-                if (live) setNotCopied(o.not_copied);
-            })
-            .catch(() => undefined);
-        return () => {
-            live = false;
-        };
-    }, [connection.ref, table]);
 
     return (
         <TableDialogFrame
@@ -73,11 +59,6 @@ export function DuplicateTableDialog({
                 />
                 <Label htmlFor="duplicate-rows">Copy rows</Label>
             </div>
-            {notCopied.length > 0 && (
-                <p className="text-xs text-muted-foreground">
-                    Not copied: {notCopied.join(', ')}
-                </p>
-            )}
         </TableDialogFrame>
     );
 }

@@ -9,6 +9,9 @@ import { DropTableDialog } from './drop-table-dialog';
 import { EmptyTableDialog } from './empty-table-dialog';
 import { RenameTableDialog } from './rename-table-dialog';
 
+const toastMock = vi.hoisted(() => ({ warning: vi.fn() }));
+vi.mock('sonner', () => ({ toast: toastMock }));
+
 const connection = {
     id: 5,
     ref: '5',
@@ -49,6 +52,36 @@ describe('copyName', () => {
         expect(copyName('t', new Set(['t']))).toBe('t_copy');
         expect(copyName('t', new Set(['t', 't_copy']))).toBe('t_copy2');
         expect(copyName('t', new Set(['T_COPY', 't_copy2']))).toBe('t_copy3');
+    });
+});
+
+describe('a warning that comes back with the result', () => {
+    it('is shown as a toast once the dialog has closed', async () => {
+        vi.spyOn(tablesApi, 'drop').mockResolvedValue({
+            ok: true,
+            table: null,
+            warning:
+                'The table was dropped, but DBZuper could not move its data.',
+        });
+        const onDone = vi.fn();
+        render(
+            <DropTableDialog
+                connection={connection}
+                table="users"
+                kind="table"
+                onClose={vi.fn()}
+                onDone={onDone}
+            />,
+        );
+        await screen.findByText(/SELECT 1/);
+        fireEvent.change(screen.getByRole('textbox'), {
+            target: { value: 'users' },
+        });
+        fireEvent.click(button('Drop table'));
+        await waitFor(() => expect(onDone).toHaveBeenCalled());
+        expect(toastMock.warning).toHaveBeenCalledWith(
+            'The table was dropped, but DBZuper could not move its data.',
+        );
     });
 });
 
@@ -159,15 +192,16 @@ describe('DuplicateTableDialog', () => {
     };
 
     it('defaults to a unique copy name with rows copied, and lists what is not copied', async () => {
-        vi.mocked(tablesApi.options).mockResolvedValue(
-            options({ not_copied: ['triggers', 'foreign keys'] }),
+        vi.mocked(tablesApi.preview).mockResolvedValue(
+            preview({ warnings: ['Not copied: triggers, foreign keys'] }),
         );
         show();
         expect(screen.getByLabelText('New name')).toHaveValue('users_copy2');
         expect(screen.getByLabelText('Copy rows')).toBeChecked();
+        // Once, as the preview's warning; the dialog adds no paragraph of its own.
         expect(
-            await screen.findByText('Not copied: triggers, foreign keys'),
-        ).toBeInTheDocument();
+            await screen.findAllByText('Not copied: triggers, foreign keys'),
+        ).toHaveLength(1);
         await screen.findByText(/SELECT 1/);
         expect(tablesApi.preview).toHaveBeenCalledWith(
             '5',
@@ -225,6 +259,13 @@ describe('EmptyTableDialog', () => {
         expect(button('Empty table')).toBeEnabled();
     });
 
+    it('says the counter restarts off PostgreSQL, where it is always reset', () => {
+        show();
+        expect(
+            screen.getByText('The ID counter restarts from 1.'),
+        ).toBeInTheDocument();
+    });
+
     it('has no ID counter checkbox off PostgreSQL and sends restart_identity true', async () => {
         const empty = vi
             .spyOn(tablesApi, 'empty')
@@ -250,6 +291,9 @@ describe('EmptyTableDialog', () => {
             .mockResolvedValue({ ok: true, table: 'users' });
         const { onDone } = show(pg);
         expect(screen.getByLabelText('Reset ID counters')).toBeChecked();
+        expect(
+            screen.queryByText('The ID counter restarts from 1.'),
+        ).toBeNull();
         fireEvent.click(screen.getByLabelText('Reset ID counters'));
         await screen.findByText(/SELECT 1/);
         expect(tablesApi.preview).toHaveBeenLastCalledWith(

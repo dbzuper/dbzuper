@@ -192,6 +192,12 @@ class MySqlTableAdmin implements TableAdmin
         return array_values(array_map(fn ($row) => "{$row->child}.{$row->col} → {$table}", $rows));
     }
 
+    public function emptyImpact(Connection $db, string $table): array
+    {
+        // TRUNCATE refuses a table other tables reference.
+        return ['blockers' => array_map(fn (string $k) => "Referenced by {$k}", $this->referencingKeys($db, $table)), 'warnings' => []];
+    }
+
     public function dependentViews(Connection $db, string $table): array
     {
         return $this->mentioning($db, $table, 'SELECT TABLE_NAME AS name, VIEW_DEFINITION AS body FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');

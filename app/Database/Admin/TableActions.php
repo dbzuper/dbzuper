@@ -37,6 +37,8 @@ class TableActions
 {
     public const ACTIONS = ['rename', 'duplicate', 'empty', 'drop', 'properties'];
 
+    public const MOVE_DATA_WARNING = "The table was %s, but DBZuper couldn't move its pins and diagram positions.";
+
     public const BIG_ROWS = 1_000_000;
 
     public const BIG_BYTES = 1_073_741_824;
@@ -117,12 +119,18 @@ class TableActions
         }, (int) config('dbzuper.introspection_timeout'));
     }
 
-    /** @throws DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException */
-    public function rename(SavedConnection $scoped, User $user, string $table, string $new): void
+    /**
+     * @return string|null a warning when the table was renamed but its pins and positions couldn't follow
+     *
+     * @throws DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException
+     */
+    public function rename(SavedConnection $scoped, User $user, string $table, string $new): ?string
     {
         $this->execute($scoped, $table, 'rename', ['new_name' => $new]);
-        $this->afterwards(fn () => $this->mover->rename($scoped, $table, $new));
+        $moved = $this->afterwards(fn () => $this->mover->rename($scoped, $table, $new));
         $this->refresh($scoped);
+
+        return $moved ? null : sprintf(self::MOVE_DATA_WARNING, 'renamed');
     }
 
     /** @throws DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException */
@@ -139,12 +147,18 @@ class TableActions
         $this->refresh($scoped);
     }
 
-    /** @throws DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException */
-    public function drop(SavedConnection $scoped, User $user, string $table): void
+    /**
+     * @return string|null a warning when the table was dropped but its pins and positions couldn't be cleared
+     *
+     * @throws DatabaseOperationFailed|DatabaseActionConflict|DatabaseActionBlocked|ValidationException
+     */
+    public function drop(SavedConnection $scoped, User $user, string $table): ?string
     {
         $this->execute($scoped, $table, 'drop', []);
-        $this->afterwards(fn () => $this->mover->forget($scoped, $table));
+        $moved = $this->afterwards(fn () => $this->mover->forget($scoped, $table));
         $this->refresh($scoped);
+
+        return $moved ? null : sprintf(self::MOVE_DATA_WARNING, 'dropped');
     }
 
     /**
@@ -260,8 +274,8 @@ class TableActions
 
         return match ($action) {
             'rename' => $this->planRename($db, $driver, $admin, $table, $kind, (string) $input['new_name']),
-            'duplicate' => $this->planDuplicate($db, $driver, $admin, $info, (string) $input['new_name'], ($input['rows'] ?? true) !== false),
-            'empty' => $this->planEmpty($db, $driver, $admin, $table, $driver->name() !== DriverName::Postgres || ($input['restart_identity'] ?? true) !== false),
+            'duplicate' => $this->planDuplicate($db, $driver, $admin, $info, (string) $input['new_name'], self::flag($input['rows'] ?? null)),
+            'empty' => $this->planEmpty($db, $driver, $admin, $table, $driver->name() !== DriverName::Postgres || self::flag($input['restart_identity'] ?? null)),
             'drop' => $this->planDrop($db, $admin, $table, $kind),
             'properties' => $this->planProperties($db, $driver, $admin, $info, is_array($input['changes'] ?? null) ? $input['changes'] : []),
             default => throw ValidationException::withMessages(['action' => 'Choose rename, duplicate, empty, drop or properties']),
@@ -295,9 +309,18 @@ class TableActions
             $warnings[] = self::bigWarning($info, 'copies');
         }
 
+        $sql = [];
+        if ($blockers === []) {
+            try {
+                // Built only for a free name: the engine reads the source's definition to write the copy's.
+                $sql = $admin->duplicateSql($db, $table, $new, $rows);
+            } catch (InvalidArgumentException $e) {
+                $blockers[] = $e->getMessage();
+            }
+        }
+
         return [
-            // Built only for a free name: the engine reads the source's definition to write the copy's.
-            'sql' => $blockers === [] ? $admin->duplicateSql($db, $table, $new, $rows) : [],
+            'sql' => $sql,
             'blockers' => $blockers,
             'warnings' => $warnings,
             'summary' => "-- Duplicate table: {$table} → {$new}",
@@ -307,14 +330,12 @@ class TableActions
     /** @return Plan */
     private function planEmpty(Connection $db, Driver $driver, TableAdmin $admin, string $table, bool $restartIdentity): array
     {
-        $referencing = array_map(fn (string $k) => "Referenced by {$k}", $admin->referencingKeys($db, $table));
-        $sqlite = $driver->name() === DriverName::Sqlite;
+        $impact = $admin->emptyImpact($db, $table);
 
         return [
             'sql' => $admin->emptySql($db, $table, $restartIdentity),
-            // TRUNCATE refuses referenced tables; SQLite's DELETE may orphan the rows or fail, per foreign_keys.
-            'blockers' => $sqlite ? [] : $referencing,
-            'warnings' => $sqlite ? array_map(fn (string $r) => "{$r}: those rows may be left orphaned, or the delete may fail if foreign keys are enforced", $referencing) : [],
+            'blockers' => $impact['blockers'],
+            'warnings' => $impact['warnings'],
             'summary' => "-- Empty table: {$table}",
         ];
     }
@@ -438,7 +459,7 @@ class TableActions
     private function nameTaken(Connection $db, Driver $driver, string $new, string $table): array
     {
         $names = match ($driver->name()) {
-            DriverName::Postgres => array_column($db->select('SELECT relname AS name FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relname = ?', [$new]), 'name'),
+            DriverName::Postgres => array_column($db->select('SELECT relname AS name FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) AND relname = ?', [$new]), 'name'),
             DriverName::Sqlite => array_column($db->select("SELECT name FROM sqlite_master WHERE type IN ('table', 'view', 'index')"), 'name'),
             DriverName::MySql, DriverName::MariaDb => array_column($db->select('SELECT TABLE_NAME AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()'), 'name'),
         };
@@ -456,6 +477,12 @@ class TableActions
         }
 
         return [];
+    }
+
+    /** A boolean input that defaults to true: false, 0, "0", "false" and the like turn it off. */
+    private static function flag(mixed $value): bool
+    {
+        return $value === null || filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) !== false;
     }
 
     /** @param  TableArray  $info */
@@ -500,12 +527,16 @@ class TableActions
     }
 
     /** DBZuper's own data follows the action best effort: the action itself already happened. */
-    private function afterwards(Closure $fn): void
+    private function afterwards(Closure $fn): bool
     {
         try {
             $fn();
+
+            return true;
         } catch (Throwable $e) {
             report($e);
+
+            return false;
         }
     }
 

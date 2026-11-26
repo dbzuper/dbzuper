@@ -10,7 +10,7 @@ import {
 } from './table-dialog-frame';
 import { useTablePreview } from './use-table-preview';
 
-/** Delete every row of a table after typing its name; PostgreSQL can also reset the ID counters. */
+/** Delete every row of a table after typing its name; PostgreSQL can also reset the ID counters, the other engines always do. */
 export function EmptyTableDialog({
     connection,
     table,
@@ -69,6 +69,11 @@ export function EmptyTableDialog({
                     />
                     <Label htmlFor="empty-reset">Reset ID counters</Label>
                 </div>
+            )}
+            {!pg && (
+                <p className="text-xs text-muted-foreground">
+                    The ID counter restarts from 1.
+                </p>
             )}
             <TypedConfirm
                 table={table}

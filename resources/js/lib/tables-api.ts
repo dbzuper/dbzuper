@@ -67,8 +67,15 @@ export type TablePreview = {
     warnings: string[];
 };
 
-/** Write routes answer with the table's name afterwards (null after a drop). */
-export type TableActionResult = { ok: true; table: string | null };
+/**
+ * Write routes answer with the table's name afterwards (null after a drop), and a warning when the action
+ * happened but DBZuper couldn't move its own pins and positions.
+ */
+export type TableActionResult = {
+    ok: true;
+    table: string | null;
+    warning?: string;
+};
 
 const base = (ref: WorkspaceRef) => `${apiBase(ref)}/table-actions`;
 const post = <T>(ref: WorkspaceRef, path: string, body: unknown) =>

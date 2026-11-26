@@ -34,9 +34,9 @@ class TableAdminController extends Controller
     public function rename(TableActionRequest $request, SavedConnection $connection): JsonResponse
     {
         $new = (string) $request->validated('new_name');
-        $this->actions->rename($connection, $this->user($request), $request->table(), $new);
+        $warning = $this->actions->rename($connection, $this->user($request), $request->table(), $new);
 
-        return self::done($new);
+        return self::done($new, $warning);
     }
 
     public function duplicate(TableActionRequest $request, SavedConnection $connection): JsonResponse
@@ -56,9 +56,9 @@ class TableAdminController extends Controller
 
     public function drop(TableActionRequest $request, SavedConnection $connection): JsonResponse
     {
-        $this->actions->drop($connection, $this->user($request), $request->table());
+        $warning = $this->actions->drop($connection, $this->user($request), $request->table());
 
-        return self::done(null);
+        return self::done(null, $warning);
     }
 
     public function properties(TableActionRequest $request, SavedConnection $connection): JsonResponse
@@ -70,10 +70,10 @@ class TableAdminController extends Controller
         return self::done($request->table());
     }
 
-    /** The table the action leaves: the new name after a rename or duplicate, null after a drop. */
-    private static function done(?string $table): JsonResponse
+    /** The table the action leaves: the new name after a rename or duplicate, null after a drop; a warning when DBZuper's own data couldn't follow. */
+    private static function done(?string $table, ?string $warning = null): JsonResponse
     {
-        return response()->json(['ok' => true, 'table' => $table]);
+        return response()->json(['ok' => true, 'table' => $table] + ($warning === null ? [] : ['warning' => $warning]));
     }
 
     private function user(TableActionRequest $request): User

@@ -11,7 +11,7 @@ use Illuminate\Database\Connection;
 interface TableAdmin
 {
     /**
-     * Statements to run on the connection before the action's own (e.g. disabling foreign key checks).
+     * Statements to run on the connection before the action's own (e.g. a lock timeout).
      *
      * @return list<string>
      */
@@ -90,6 +90,14 @@ interface TableAdmin
      * @return list<string>
      */
     public function referencingKeys(Connection $db, string $table): array;
+
+    /**
+     * What stands in the way of emptying $table because other tables reference it: blockers where the engine refuses
+     * (or would empty or alter other tables), warnings where the delete merely fails while those rows exist.
+     *
+     * @return array{blockers: list<string>, warnings: list<string>}
+     */
+    public function emptyImpact(Connection $db, string $table): array;
 
     /**
      * Views that depend on $table.

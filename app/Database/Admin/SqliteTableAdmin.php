@@ -128,6 +128,31 @@ class SqliteTableAdmin implements TableAdmin
         return array_values(array_unique($found));
     }
 
+    public function emptyImpact(Connection $db, string $table): array
+    {
+        // foreign_keys is on: DELETE cascades, nulls or defaults the children's rows, or fails while they reference these.
+        $blockers = [];
+        $warnings = [];
+        $children = $db->select("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name");
+        foreach ($children as $child) {
+            $child = (string) $child->name;
+            if (strcasecmp($child, $table) === 0) {
+                continue;
+            }
+            $keys = $db->select('SELECT "from" AS col, upper(on_delete) AS rule FROM pragma_foreign_key_list(?) WHERE lower("table") = lower(?) ORDER BY "from"', [$child, $table]);
+            foreach ($keys as $key) {
+                $rule = (string) $key->rule;
+                if (in_array($rule, ['CASCADE', 'SET NULL', 'SET DEFAULT'], true)) {
+                    $blockers[] = "Referenced by {$child}.{$key->col} → {$table} (ON DELETE {$rule})";
+                } else {
+                    $warnings[] = "The delete will fail while rows in {$child} reference these ({$child}.{$key->col} → {$table})";
+                }
+            }
+        }
+
+        return ['blockers' => array_values(array_unique($blockers)), 'warnings' => array_values(array_unique($warnings))];
+    }
+
     public function dependentViews(Connection $db, string $table): array
     {
         return $this->objectsMentioning($db, $table, ['view']);

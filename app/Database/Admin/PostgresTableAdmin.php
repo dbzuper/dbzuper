@@ -97,7 +97,9 @@ class PostgresTableAdmin implements TableAdmin
 
         $copyLiteral = $db->getPdo()->quote($this->qualifiedLiteral($schema, $new));
         foreach ($counted as $name) {
-            $statements[] = 'SELECT setval(pg_get_serial_sequence('.$copyLiteral.', '.$db->getPdo()->quote($name).'), COALESCE((SELECT MAX('.$this->q($name).') FROM '.$copy.'), 0) + 1, false)';
+            $sequence = 'pg_get_serial_sequence('.$copyLiteral.', '.$db->getPdo()->quote($name).')';
+            // Not below the sequence's MINVALUE, which setval() refuses.
+            $statements[] = 'SELECT setval('.$sequence.', GREATEST(COALESCE((SELECT MAX('.$this->q($name).') FROM '.$copy.'), 0) + 1, (SELECT seqmin FROM pg_sequence WHERE seqrelid = '.$sequence.'::regclass)), false)';
         }
 
         return $statements;
@@ -200,6 +202,12 @@ class PostgresTableAdmin implements TableAdmin
         return array_values(array_map(fn ($row) => $this->display($schema, $row->child_schema, $row->child).".{$row->col} → {$table}", $rows));
     }
 
+    public function emptyImpact(Connection $db, string $table): array
+    {
+        // TRUNCATE refuses a table other tables reference.
+        return ['blockers' => array_map(fn (string $k) => "Referenced by {$k}", $this->referencingKeys($db, $table)), 'warnings' => []];
+    }
+
     public function dependentViews(Connection $db, string $table): array
     {
         $schema = $this->schema($db);
@@ -223,7 +231,7 @@ class PostgresTableAdmin implements TableAdmin
         $rows = $db->select(
             'SELECT p.proname AS name, p.prokind AS kind, p.prosrc AS body
              FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-             WHERE p.pronamespace = current_schema()::regnamespace AND p.prokind IN (\'f\', \'p\') AND l.lanname NOT IN (\'c\', \'internal\')
+             WHERE p.pronamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) AND p.prokind IN (\'f\', \'p\') AND l.lanname NOT IN (\'c\', \'internal\')
              ORDER BY p.proname, p.oid',
         );
 
@@ -284,7 +292,7 @@ class PostgresTableAdmin implements TableAdmin
     {
         $name = $this->truncate($base);
         for ($n = 1; ; $n++) {
-            $exists = $db->selectOne('SELECT 1 AS found FROM pg_class WHERE relnamespace = ?::regnamespace AND relname = ?', [$this->q($schema), $name]);
+            $exists = $db->selectOne('SELECT 1 AS found FROM pg_class WHERE relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = ?) AND relname = ?', [$schema, $name]);
             if ($exists === null && ! in_array($name, $taken, true)) {
                 return $name;
             }

@@ -1,6 +1,7 @@
 <?php
 
 use App\Database\Admin\AdminGuard;
+use App\Database\Admin\TableDataMover;
 use App\Enums\DriverName;
 use App\Enums\TransferDirection;
 use App\Enums\TransferMethod;
@@ -168,7 +169,7 @@ it('blocks what the engine or the table doesn\'t allow', function () {
     taPost('properties', ['table' => 'solo', 'changes' => ['comment' => 'x']])->assertUnprocessable();
 });
 
-it('blocks dropping a referenced table everywhere, and only warns when emptying one on SQLite', function () {
+it('blocks dropping a referenced table everywhere, and only warns when emptying one that the delete would not touch on SQLite', function () {
     taPost('preview', ['action' => 'drop', 'table' => 'parent'])->assertOk()
         ->assertJsonPath('blockers', ['Referenced by child.parent_id → parent']);
     taPost('drop', ['table' => 'parent', 'confirm' => 'parent'])->assertUnprocessable()
@@ -176,8 +177,56 @@ it('blocks dropping a referenced table everywhere, and only warns when emptying 
 
     $preview = taPost('preview', ['action' => 'empty', 'table' => 'parent'])->assertOk();
     expect($preview->json('blockers'))->toBe([])
-        ->and($preview->json('warnings.0'))->toStartWith('Referenced by child.parent_id → parent');
+        ->and($preview->json('warnings'))->toBe(['The delete will fail while rows in child reference these (child.parent_id → parent)']);
     expect(taTables())->toContain('parent');
+});
+
+it('blocks emptying a SQLite table whose delete would cascade or null rows of another table', function (string $rule) {
+    $pdo = taPdo();
+    $pdo->exec('DROP TABLE "child"');
+    $pdo->exec('CREATE TABLE "child" ("id" integer primary key, "parent_id" integer references "parent" ("id") on delete '.$rule.')');
+    $pdo->exec('INSERT INTO "child" ("id", "parent_id") VALUES (1, 1)');
+    $pdo = null;
+    $expected = ["Referenced by child.parent_id → parent (ON DELETE {$rule})"];
+
+    taPost('preview', ['action' => 'empty', 'table' => 'parent'])->assertOk()
+        ->assertJsonPath('blockers', $expected)->assertJsonPath('warnings', []);
+    taPost('empty', ['table' => 'parent', 'confirm' => 'parent'])->assertUnprocessable()
+        ->assertJsonPath('blockers', $expected);
+    expect(taPdo()->query('select count(*) from parent')->fetchColumn())->toBe(2)
+        ->and(taPdo()->query('select count(*) from child')->fetchColumn())->toBe(1);
+})->with(['CASCADE', 'SET NULL', 'SET DEFAULT']);
+
+it('blocks duplicating a SQLite virtual table instead of failing', function () {
+    $pdo = taPdo();
+    $pdo->exec('CREATE VIRTUAL TABLE "notes" USING fts5(body)');
+    $pdo = null;
+
+    taPost('preview', ['action' => 'duplicate', 'table' => 'notes', 'new_name' => 'notes2', 'rows' => true])->assertOk()
+        ->assertJsonPath('blockers', ['Only ordinary tables can be duplicated.'])->assertJsonPath('sql', []);
+    taPost('duplicate', ['table' => 'notes', 'new_name' => 'notes2', 'rows' => true])->assertUnprocessable()
+        ->assertJsonPath('blockers', ['Only ordinary tables can be duplicated.']);
+});
+
+it('reads rows and restart_identity the same way when previewing and running', function () {
+    taPost('preview', ['action' => 'duplicate', 'table' => 'solo', 'new_name' => 'solo2', 'rows' => '0'])->assertOk();
+    $statements = taPost('preview', ['action' => 'duplicate', 'table' => 'solo', 'new_name' => 'solo2', 'rows' => '0'])->json('sql');
+    expect(implode(';', $statements))->not->toContain('INSERT INTO');
+    $statements = taPost('preview', ['action' => 'duplicate', 'table' => 'solo', 'new_name' => 'solo2', 'rows' => 0])->json('sql');
+    expect(implode(';', $statements))->not->toContain('INSERT INTO');
+    taPost('duplicate', ['table' => 'solo', 'new_name' => 'solo2', 'rows' => '0'])->assertOk();
+    expect(taPdo()->query('select count(*) from solo2')->fetchColumn())->toBe(0);
+});
+
+it('warns when DBZuper could not move its pins and positions after a rename or drop', function () {
+    $this->mock(TableDataMover::class, function ($mock) {
+        $mock->shouldReceive('rename', 'forget')->andThrow(new RuntimeException('boom'));
+    });
+
+    taPost('rename', ['table' => 'solo', 'new_name' => 'solo_new'])->assertOk()
+        ->assertExactJson(['ok' => true, 'table' => 'solo_new', 'warning' => "The table was renamed, but DBZuper couldn't move its pins and diagram positions."]);
+    taPost('drop', ['table' => 'solo_new', 'confirm' => 'solo_new'])->assertOk()
+        ->assertJsonPath('warning', "The table was dropped, but DBZuper couldn't move its pins and diagram positions.");
 });
 
 it('refuses a new name that is taken, as a blocker and on execute', function (string $taken) {

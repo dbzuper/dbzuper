@@ -1,5 +1,6 @@
 import { TriangleAlert } from 'lucide-react';
 import { useId, useRef, useState, type ReactNode } from 'react';
+import { toast } from 'sonner';
 import {
     ActionError,
     ConfirmReason,
@@ -79,6 +80,7 @@ export function TableDialogFrame({
         run()
             .then((result) => {
                 onClose();
+                if (result.warning) toast.warning(result.warning);
                 onDone(result);
             })
             .catch((e: unknown) => {

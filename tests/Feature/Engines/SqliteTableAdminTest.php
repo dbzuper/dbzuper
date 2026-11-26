@@ -216,6 +216,30 @@ it('lists referencing keys and dependent views', function () {
     });
 });
 
+it('tells what emptying a referenced table would do to the tables that reference it', function () {
+    onSqliteTables([
+        'create table p (id integer primary key)',
+        'create table c_cascade (id integer primary key, p_id int references p (id) on delete cascade)',
+        'create table c_null (id integer primary key, p_id int references p (id) on delete set null)',
+        'create table c_default (id integer primary key, p_id int default 1 references p (id) on delete set default)',
+        'create table c_restrict (id integer primary key, p_id int references p (id) on delete restrict)',
+        'create table c_none (id integer primary key, p_id int references p (id))',
+        'create table free (id integer primary key)',
+    ], function (TableAdmin $admin, Connection $db) {
+        expect($admin->emptyImpact($db, 'p'))->toBe([
+            'blockers' => [
+                'Referenced by c_cascade.p_id → p (ON DELETE CASCADE)',
+                'Referenced by c_default.p_id → p (ON DELETE SET DEFAULT)',
+                'Referenced by c_null.p_id → p (ON DELETE SET NULL)',
+            ],
+            'warnings' => [
+                'The delete will fail while rows in c_none reference these (c_none.p_id → p)',
+                'The delete will fail while rows in c_restrict reference these (c_restrict.p_id → p)',
+            ],
+        ])->and($admin->emptyImpact($db, 'free'))->toBe(['blockers' => [], 'warnings' => []]);
+    });
+});
+
 it('rewrites the table name in every CREATE TABLE form', function () {
     $admin = new SqliteTableAdmin(app(DriverRegistry::class)->for(DriverName::Sqlite));
 
