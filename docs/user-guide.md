@@ -255,13 +255,13 @@ connection's database.
 
 What each engine supports:
 
-| Action | MySQL / MariaDB | PostgreSQL | SQLite |
-|---|---|---|---|
-| Rename… | `RENAME TABLE` | `ALTER TABLE … RENAME TO` | `ALTER TABLE … RENAME TO` |
-| Duplicate… | yes | yes | yes |
-| Empty… | `TRUNCATE TABLE` | `TRUNCATE TABLE`, with a Reset ID counters option | `DELETE FROM`, then the ID counter is reset |
-| Drop… | `DROP TABLE` | `DROP TABLE` | `DROP TABLE` |
-| Properties… | engine, collation, auto-increment, comment | comment, next ID value | not available |
+| Action      | MySQL / MariaDB                            | PostgreSQL                                        | SQLite                                      |
+| ----------- | ------------------------------------------ | ------------------------------------------------- | ------------------------------------------- |
+| Rename…     | `RENAME TABLE`                             | `ALTER TABLE … RENAME TO`                         | `ALTER TABLE … RENAME TO`                   |
+| Duplicate…  | yes                                        | yes                                               | yes                                         |
+| Empty…      | `TRUNCATE TABLE`                           | `TRUNCATE TABLE`, with a Reset ID counters option | `DELETE FROM`, then the ID counter is reset |
+| Drop…       | `DROP TABLE`                               | `DROP TABLE`                                      | `DROP TABLE`                                |
+| Properties… | engine, collation, auto-increment, comment | comment, next ID value                            | not available                               |
 
 Views get Rename… (not on SQLite) and Drop… only.
 
