@@ -11,17 +11,12 @@ use App\Database\Exceptions\DatabaseOperationFailed;
 use App\Database\Query\HistoryRecorder;
 use App\Enums\DatabaseRenameStatus;
 use App\Enums\DriverName;
-use App\Enums\TransferDirection;
-use App\Enums\TransferStatus;
 use App\Models\DatabaseRename;
 use App\Models\SavedConnection;
-use App\Models\Transfer;
 use App\Models\User;
-use App\Transfers\TransferStorage;
 use Closure;
 use Illuminate\Database\Connection;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use LogicException;
 use PDOException;
@@ -37,11 +32,11 @@ class DatabaseActions
 {
     public const ACTIONS = ['create', 'rename', 'drop', 'collation'];
 
-    public const RENAME_RUNNING = 'A rename of this database is running';
+    public const RENAME_RUNNING = AdminGuard::RENAME_RUNNING;
 
-    public const BACKUP_RUNNING = 'A backup of this database is already running';
+    public const BACKUP_RUNNING = AdminGuard::BACKUP_RUNNING;
 
-    public const RESTORE_RUNNING = 'A restore of this database is already running';
+    public const RESTORE_RUNNING = AdminGuard::RESTORE_RUNNING;
 
     public const RENAME_DATA_WARNING = 'The database was renamed, but DBZuper couldn\'t move its saved layout, pins and history to the new name.';
 
@@ -54,6 +49,8 @@ class DatabaseActions
         private readonly HistoryRecorder $history,
         private readonly RenameRunner $runner,
         private readonly DatabaseDataMover $mover,
+        private readonly AdminGuard $guard,
+        private readonly AdminStatements $statements,
     ) {}
 
     /** Why $name can't be a new database's name (without asking the server), or null. */
@@ -130,7 +127,7 @@ class DatabaseActions
         return $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($server, $name, $charset, $collation) {
             $this->validateCreate($db, $admin, $name, $charset, $collation);
 
-            return self::previewResult(sql: $admin->createSql($name, $charset, $collation), blockers: $this->busy($server, [$name]));
+            return self::previewResult(sql: $admin->createSql($name, $charset, $collation), blockers: $this->guard->busy($server, [$name]));
         }, [$name]);
     }
 
@@ -159,7 +156,7 @@ class DatabaseActions
         $this->assertExisting($this->drivers->for($server->driver), $name);
 
         return $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($server, $name) {
-            $blockers = $this->busy($server, [$name]);
+            $blockers = $this->guard->busy($server, [$name]);
             $warnings = [];
             if ($admin->databaseDefaults($db, $name) === null) {
                 $blockers[] = "Database {$name} does not exist";
@@ -183,7 +180,7 @@ class DatabaseActions
 
         return $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($server, $name, $charset, $collation) {
             [$charset, $collation] = $this->validateCollation($db, $admin, $charset, $collation);
-            $blockers = $this->busy($server, [$name]);
+            $blockers = $this->guard->busy($server, [$name]);
             if ($admin->databaseDefaults($db, $name) === null) {
                 $blockers[] = "Database {$name} does not exist";
             }
@@ -227,7 +224,7 @@ class DatabaseActions
         $this->assertExisting($this->drivers->for($server->driver), $name);
         // Only checks: a rename or backup starting between this and the DROP isn't excluded (a residual window,
         // accepted because DROP is one statement and a rename re-checks the database when it plans).
-        $this->lock($server, [$name], fn () => null);
+        $this->guard->lock($server, [$name], fn () => null);
 
         $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($server, $name) {
             if ($driver->name() === DriverName::Postgres) {
@@ -255,7 +252,7 @@ class DatabaseActions
     {
         $this->assertExisting($this->drivers->for($server->driver), $name);
         // Only checks, like drop: the residual window before the ALTER is accepted.
-        $this->lock($server, [$name], fn () => null);
+        $this->guard->lock($server, [$name], fn () => null);
 
         $this->connect($server, function (Connection $db, Driver $driver, DatabaseAdmin $admin) use ($server, $name, $charset, $collation) {
             $this->validateCollation($db, $admin, $charset, $collation);
@@ -282,7 +279,7 @@ class DatabaseActions
                 throw new DatabaseActionBlocked($blockers);
             }
 
-            $record = $this->lock($server, [$old, $new], fn () => DatabaseRename::create([
+            $record = $this->guard->lock($server, [$old, $new], fn () => DatabaseRename::create([
                 'saved_connection_id' => $server->getKey(),
                 'user_id' => $user->getKey(),
                 'old_name' => $old,
@@ -408,86 +405,13 @@ class DatabaseActions
      */
     private function execute(Connection $db, SavedConnection $scoped, string $summary, array $sql): void
     {
-        $started = hrtime(true);
-        $ran = [];
-        try {
-            foreach ($sql as $statement) {
-                $ran[] = $statement;
-                $db->statement($statement);
-            }
-        } catch (Throwable $e) {
-            $error = $this->errors->map($e);
-            $this->history->recordAdmin($scoped, $summary, $ran, $error->message, self::since($started));
-
-            throw new DatabaseOperationFailed($error);
-        }
-
-        $this->history->recordAdmin($scoped, $summary, $sql, null, self::since($started));
-    }
-
-    /**
-     * Refuses while a rename or an active backup or restore holds any of $databases, then runs $then in the same
-     * transaction. The connection row is locked first, as TransferStarter does, so the two can't both start.
-     *
-     * @template T
-     *
-     * @param  list<string>  $databases
-     * @param  Closure(): T  $then
-     * @return T
-     *
-     * @throws DatabaseActionConflict
-     */
-    private function lock(SavedConnection $server, array $databases, Closure $then): mixed
-    {
-        TransferStorage::prune();
-
-        return DB::transaction(function () use ($server, $databases, $then) {
-            // The connection row first, as TransferStarter does: renames and transfers of one server queue here, so
-            // two can't both see the other's absence (a row lock on missing transfer rows guards nothing).
-            SavedConnection::query()->whereKey($server->getKey())->lockForUpdate()->first();
-            $message = $this->busy($server, $databases, lock: true)[0] ?? null;
-            if ($message !== null) {
-                throw new DatabaseActionConflict($message);
-            }
-
-            return $then();
-        });
-    }
-
-    /**
-     * Running renames and active transfers of $databases, as messages.
-     *
-     * @param  list<string>  $databases
-     * @return list<string>
-     */
-    private function busy(SavedConnection $server, array $databases, bool $lock = false): array
-    {
-        $messages = [];
-        foreach ($databases as $database) {
-            if (DatabaseRename::activeFor($server, $database) !== null) {
-                $messages[] = self::RENAME_RUNNING;
-            }
-        }
-
-        $active = array_map(fn (TransferStatus $s) => $s->value, array_values(array_filter(TransferStatus::cases(), fn (TransferStatus $s) => $s->isActive())));
-        $query = Transfer::query()
-            ->where('saved_connection_id', $server->getKey())
-            ->whereIn('database', $databases)
-            ->whereIn('status', $active);
-        if ($lock) {
-            $query->lockForUpdate();
-        }
-        foreach ($query->get() as $transfer) {
-            $messages[] = $transfer->direction === TransferDirection::Export ? self::BACKUP_RUNNING : self::RESTORE_RUNNING;
-        }
-
-        return array_values(array_unique($messages));
+        $this->statements->run($db, $scoped, $summary, $sql);
     }
 
     /** @return list<string> */
     private function renameBlockers(SavedConnection $server, RenamePlan $plan, string $old, string $new): array
     {
-        return array_values(array_unique([...$this->busy($server, [$old, $new]), ...$plan->blockers]));
+        return array_values(array_unique([...$this->guard->busy($server, [$old, $new]), ...$plan->blockers]));
     }
 
     private function assertNewName(Driver $driver, string $name, string $field): void

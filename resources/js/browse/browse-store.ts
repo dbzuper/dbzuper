@@ -212,6 +212,12 @@ type Actions = {
         connectionId: WorkspaceRef,
         tables: Map<string, string[]>,
     ) => { dropped: string[]; cleaned: string[] };
+    /** A table was renamed: its tabs, recents and records title follow it, filters and sort kept. */
+    renameTable: (
+        connectionId: WorkspaceRef,
+        oldName: string,
+        newName: string,
+    ) => void;
 };
 
 type State = { byConnection: Record<WorkspaceRef, ConnectionBrowse> } & Actions;
@@ -843,6 +849,33 @@ export const useBrowse = create<State>()(
                     }),
                 closeRecords: (connectionId) =>
                     remove(connectionId, (t) => t.id !== 'records'),
+                renameTable: (connectionId, oldName, newName) =>
+                    update(connectionId, (c) => {
+                        const prefix = `Records · ${oldName} #`;
+                        return {
+                            ...c,
+                            recents: [
+                                ...new Set(
+                                    c.recents.map((r) =>
+                                        r === oldName ? newName : r,
+                                    ),
+                                ),
+                            ],
+                            tabs: c.tabs.map((t) => {
+                                if (t.kind === 'table' && t.table === oldName)
+                                    return { ...t, table: newName };
+                                if (
+                                    t.kind === 'records' &&
+                                    t.title.startsWith(prefix)
+                                )
+                                    return {
+                                        ...t,
+                                        title: `Records · ${newName} #${t.title.slice(prefix.length)}`,
+                                    };
+                                return t;
+                            }),
+                        };
+                    }),
                 reconcile: (connectionId, tables) => {
                     const dropped: string[] = [];
                     const cleaned: string[] = [];

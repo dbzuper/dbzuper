@@ -233,6 +233,89 @@ with a fixed database don't have these actions.
   to the new name; if that fails, the rename still stands and a warning says so (dropping warns the same way when its
   layout and pins couldn't be cleared). Other saved connections that point at the old name are not updated.
 
+## Managing tables
+
+From a table's right-click menu in the workspace sidebar you can rename, duplicate, empty and drop a table, and change
+its properties, without writing SQL. They work on every engine, on fixed-database connections and inside a server
+connection's database.
+
+- **Where:** right-click a table (or open its menu from the keyboard) and use the items below the separator:
+  **Rename…**, **Duplicate…**, **Properties…**, then **Empty…** and **Drop…**. An item the engine or object doesn't
+  support isn't shown.
+- **SQL preview:** every dialog shows the exact SQL it will run before you confirm, with a Copy button. It updates as
+  you change the inputs.
+- **Read-only connections:** the items are shown disabled with "This connection is read-only".
+- **Pending edits:** Rename, Properties, Empty and Drop are disabled with "Save or discard this table's pending
+  changes first" while the table has unsaved edits. Duplicate is not affected.
+- **History:** each completed action adds a history entry when the connection keeps history.
+- **Busy database:** an action is refused while a backup, restore or database rename involving this database is
+  running.
+- **Lock wait:** on MySQL and MariaDB, and on PostgreSQL, the action waits at most 10 seconds for a lock (shown in the
+  preview), so a busy table fails instead of hanging.
+
+What each engine supports:
+
+| Action      | MySQL / MariaDB                            | PostgreSQL                                        | SQLite                                      |
+| ----------- | ------------------------------------------ | ------------------------------------------------- | ------------------------------------------- |
+| Rename…     | `RENAME TABLE`                             | `ALTER TABLE … RENAME TO`                         | `ALTER TABLE … RENAME TO`                   |
+| Duplicate…  | yes                                        | yes                                               | yes                                         |
+| Empty…      | `TRUNCATE TABLE`                           | `TRUNCATE TABLE`, with a Reset ID counters option | `DELETE FROM`, then the ID counter is reset |
+| Drop…       | `DROP TABLE`                               | `DROP TABLE`                                      | `DROP TABLE`                                |
+| Properties… | engine, collation, auto-increment, comment | comment, next ID value                            | not available                               |
+
+Views get Rename… (not on SQLite) and Drop… only.
+
+### Renaming
+
+- Enter a new name. It must not exist and must fit the engine's limit (64 characters on MySQL and MariaDB, 63 bytes on
+  PostgreSQL).
+- Foreign keys follow the rename. Views, triggers and routines that use the old name as written may stop working;
+  DBZuper lists the ones it finds as warnings (they don't block the rename).
+- Open tabs on the table are renamed in place, and its pins and layout position follow.
+
+### Duplicating
+
+- Enter a name for the copy (it starts as `<table>_copy`) and choose whether to **Copy rows** (on by default). Duplicate
+  never writes into an existing table.
+- The copy has the same columns, types, defaults, primary key, indexes, checks and comment (and, on MySQL and MariaDB,
+  engine and collation). **Not copied:** triggers on SQLite; foreign keys, triggers and grants on MySQL, MariaDB and
+  PostgreSQL (SQLite keeps the foreign keys); on PostgreSQL also row-level policies. The preview lists what isn't copied.
+- The copy gets its own ID counter; it never shares the original's.
+- On PostgreSQL and SQLite it runs as one transaction. On MySQL and MariaDB, if copying the rows fails, the new table
+  is dropped again.
+
+### Emptying
+
+- Type the table name to confirm. The dialog shows the table's approximate row count.
+- MySQL, MariaDB and SQLite reset the ID counter (the dialog says so). On PostgreSQL, **Reset ID counters** is on by
+  default.
+- Refused on MySQL, MariaDB and PostgreSQL while other tables have foreign keys that reference this one (the dialog
+  lists them as `child.column → this`). On SQLite it is refused when the delete would cascade into, or set NULL or
+  the default in, another table (`ON DELETE CASCADE`, `SET NULL`, `SET DEFAULT`); with `RESTRICT` or no action it is a
+  warning instead, because the delete fails while rows in the other table reference these.
+
+### Dropping
+
+- Type the table (or view) name to confirm. There is no `CASCADE` and no `IF EXISTS`.
+- Refused while other tables have foreign keys that reference it. Views that use it are listed as a warning (MySQL,
+  MariaDB and SQLite would leave them broken; PostgreSQL refuses and shows its error).
+- Open tabs on it close, and its pins and layout entries are deleted.
+
+### Properties
+
+- **MySQL and MariaDB:** change the storage engine, the collation (with **Convert existing text columns**, on by
+  default, or default-only, where existing columns keep theirs), the next auto-increment value (only when the table
+  has an auto-increment column; InnoDB won't go below the highest value + 1) and the comment (up to 2048
+  characters). One `ALTER TABLE` contains only what changed, and Apply stays disabled until something does.
+- **PostgreSQL:** change the comment and the next ID value of an identity or serial column.
+- SQLite tables have no properties.
+
+### Big tables
+
+When a table has more than about 1,000,000 rows or is over 1 GB, an action that rewrites or copies it (engine or
+collation change with conversion, duplicate with rows) warns first: it may take a while and blocks writes to the table
+meanwhile. The warning doesn't block the action.
+
 ## Themes
 
 Dark is the default for new visitors; an appearance already chosen in the browser (including "system") is kept. Switch

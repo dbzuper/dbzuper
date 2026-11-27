@@ -1,12 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { actionMessage, databasesApi } from '@/lib/databases-api';
 import type { DatabasePreview, PreviewInput } from '@/lib/databases-api';
 
 export const PREVIEW_DEBOUNCE_MS = 300;
 
-type Result = {
+/** What every action preview carries. */
+export type Preview = {
+    sql: string[];
+    blockers: string[];
+    warnings: string[];
+};
+
+type Result<P> = {
     key: string;
-    preview: DatabasePreview | null;
+    preview: P | null;
     error: string | null;
 };
 
@@ -14,23 +21,22 @@ type Result = {
  * The server's preview of an action, fetched 300 ms after the input last changed. A response to an older input is
  * dropped: only the result for the current input is ever returned. `input` null means nothing to preview yet.
  */
-export function useDatabasePreview(
-    connectionId: number,
-    input: PreviewInput | null,
+export function usePreview<I, P extends Preview = Preview>(
+    fetch: (input: I, signal: AbortSignal) => Promise<P>,
+    input: I | null,
+    scope: string | number = '',
 ) {
     const key = input === null ? null : JSON.stringify(input);
-    const [result, setResult] = useState<Result | null>(null);
+    const [result, setResult] = useState<Result<P> | null>(null);
+    const fetchRef = useRef(fetch);
+    fetchRef.current = fetch;
 
     useEffect(() => {
         if (key === null) return;
         const controller = new AbortController();
         const timer = setTimeout(() => {
-            databasesApi
-                .preview(
-                    connectionId,
-                    JSON.parse(key) as PreviewInput,
-                    controller.signal,
-                )
+            fetchRef
+                .current(JSON.parse(key) as I, controller.signal)
                 .then((preview) => {
                     if (!controller.signal.aborted)
                         setResult({ key, preview, error: null });
@@ -51,7 +57,7 @@ export function useDatabasePreview(
             clearTimeout(timer);
             controller.abort();
         };
-    }, [connectionId, key]);
+    }, [scope, key]);
 
     const current = key !== null && result?.key === key ? result : null;
     return {
@@ -66,4 +72,16 @@ export function useDatabasePreview(
             current.preview !== null &&
             current.preview.blockers.length === 0,
     };
+}
+
+/** The preview of a database action. */
+export function useDatabasePreview(
+    connectionId: number,
+    input: PreviewInput | null,
+) {
+    return usePreview<PreviewInput, DatabasePreview>(
+        (i, signal) => databasesApi.preview(connectionId, i, signal),
+        input,
+        connectionId,
+    );
 }

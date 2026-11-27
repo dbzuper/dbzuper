@@ -4,6 +4,8 @@ namespace App\Database\Drivers;
 
 use App\Database\Admin\DatabaseAdmin;
 use App\Database\Admin\PostgresDatabaseAdmin;
+use App\Database\Admin\PostgresTableAdmin;
+use App\Database\Admin\TableAdmin;
 use App\Database\CellValue;
 use App\Database\ColumnKind;
 use App\Database\Contracts\Driver;
@@ -265,6 +267,11 @@ class PostgresDriver implements Driver
     public function databaseAdmin(): ?DatabaseAdmin
     {
         return new PostgresDatabaseAdmin($this);
+    }
+
+    public function tableAdmin(): ?TableAdmin
+    {
+        return new PostgresTableAdmin($this);
     }
 
     public function quoteIdentifier(string $name): string

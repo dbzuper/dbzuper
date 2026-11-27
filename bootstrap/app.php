@@ -31,8 +31,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $verbatim = fn (Request $request) => $request->is('api/c/*/tables/*/changes') || $request->is('api/c/*/transfers/*/upload');
         // Database names are kept exactly too, so a name with a trailing space can still be typed to confirm a drop.
         $databaseNames = fn (Request $request) => preg_match('#^api/c/[^/]+/databases(/[^/]+(/(rename|collation))?)?$#', $request->path()) === 1;
-        $middleware->trimStrings(except: [$verbatim, $databaseNames]);
-        $middleware->convertEmptyStringsToNull(except: [$verbatim]);
+        // Table names too (and a cleared comment stays '' rather than NULL).
+        $tableNames = fn (Request $request) => $request->is('api/c/*/table-actions/*') || $request->is('api/c/*/tables/*/admin');
+        $middleware->trimStrings(except: [$verbatim, $databaseNames, $tableNames]);
+        $middleware->convertEmptyStringsToNull(except: [$verbatim, $tableNames]);
 
         // DBZUPER_AUTO_LOGIN: must sign in before `auth` checks, so it is ordered just ahead of it.
         $middleware->prependToPriorityList(before: AuthenticatesRequests::class, prepend: AutoLoginLocal::class);

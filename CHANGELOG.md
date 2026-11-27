@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Rename, duplicate, empty, drop and change the properties of tables**: a table's right-click menu in the workspace
+  sidebar has Rename…, Duplicate…, Properties…, Empty… and Drop… on MySQL, MariaDB, PostgreSQL and SQLite (views get
+  Rename… and Drop…; SQLite has no Properties…). Each dialog previews the exact SQL, with a Copy button. Empty and
+  Drop need the table name typed. Drop is refused while other tables' foreign keys reference the table; so is Empty on
+  MySQL, MariaDB and PostgreSQL, and on SQLite when the delete would cascade into or null another table (otherwise
+  the delete just fails while rows reference it). Duplicate copies columns, indexes and rows (not triggers, nor on
+  MySQL, MariaDB and PostgreSQL foreign keys or grants) with its own ID counter; Properties changes engine,
+  collation, auto-increment and comment on MySQL and MariaDB, and comment and next ID on PostgreSQL. Open tabs follow
+  a rename and close on a drop, and pins and layouts follow too. See the
+  [user guide](docs/user-guide.md#managing-tables).
+
 - **Create, rename, drop and change the collation of databases**: on a server connection without a fixed database
   (MySQL, MariaDB, PostgreSQL), the databases page has **New database** and a **⋯** menu per database with Rename…,
   Change collation… (MySQL/MariaDB) and Drop…. **New database…** is also in the workspace's database switcher and the
