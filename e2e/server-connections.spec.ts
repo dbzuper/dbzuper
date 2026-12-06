@@ -89,9 +89,12 @@ test('saves a MySQL connection without a database', async () => {
     await page.getByRole('button', { name: 'Add connection' }).click();
     await expect(page).toHaveURL(/\/connections$/);
 
+    // Scoped to this card: other specs leave their own server-level connections to the same host.
     await expect(
-        page.getByText(`${MYSQL.host}:${MYSQL.port} · All databases`),
-    ).toBeVisible();
+        page
+            .getByRole('heading', { name: NAME })
+            .locator('xpath=following-sibling::div[1]'),
+    ).toHaveText(`${MYSQL.host}:${MYSQL.port} · All databases`);
     const link = page.getByRole('link', { name: `Open ${NAME}` });
     connectionPath = (await link.getAttribute('href')) ?? '';
     expect(connectionPath).toMatch(/^\/c\/\d+$/);
