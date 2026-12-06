@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-06)
 
 - **Rename, duplicate, empty, drop and change the properties of tables**: a table's right-click menu in the workspace
   sidebar has Rename…, Duplicate…, Properties…, Empty… and Drop… on MySQL, MariaDB, PostgreSQL and SQLite (views get
